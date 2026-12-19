@@ -3,11 +3,12 @@ name: gate-dispatch
 # Installation candidate, not deployed or live-verified. Never check out PR code here.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
-    branches: [edge, master]
+    # Base policy lives in trusted configuration. Observe edits away from allowed branches too.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions:
   contents: read
+  pull-requests: read
   actions: write
 
 concurrency:
@@ -16,6 +17,7 @@ concurrency:
 
 jobs:
   dispatch:
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

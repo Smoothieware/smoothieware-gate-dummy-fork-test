@@ -1,10 +1,14 @@
 name: gate-build
-run-name: Smoothie gate PR ${{ inputs.pr_number }}
+run-name: Smoothie gate PR ${{ inputs.pr_number }} ${{ inputs.comparison }}
 
 # Installation candidate. Its numeric workflow ID/path must match GATE_POLICY_JSON.
 on:
   workflow_dispatch:
     inputs:
+      comparison:
+        description: Digest of the authenticated pull request base and head
+        required: true
+        type: string
       pr_number:
         description: Pull request number to authenticate through GitHub
         required: true
@@ -12,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
   actions: read
 
 jobs:
@@ -108,6 +113,10 @@ jobs:
           ref: ${{ steps.identity.outputs.shared_library_ref }}
           path: lib-smoothie
           persist-credentials: false
+
+      - name: Verify the simulator checker
+        run: |
+          python3 -B -I gate/scripts/github_checker.py --policy "$TASK_ROOT/policy.json" --sim-dir "$GITHUB_WORKSPACE/sim"
 
       - name: Export committed sources and retain trusted inputs
         shell: bash
@@ -206,7 +215,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
+          REPORT_PR: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
-          gh workflow run gate-report.yml --repo "$GITHUB_REPOSITORY" -f run_id="$RUN_ID"
+          [[ "$REPORT_PR" =~ ^[1-9][0-9]{0,9}$ ]]
+          gh workflow run gate-report.yml --repo "$GITHUB_REPOSITORY" -f run_id="$RUN_ID" -f pr_number="$REPORT_PR"
