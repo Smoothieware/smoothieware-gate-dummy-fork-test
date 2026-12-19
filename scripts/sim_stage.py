@@ -423,6 +423,7 @@ def main(argv=None, *, runtime=None):
                 coverage_errors.append(f"{name}: reference review is incomplete")
     failed, crashed, errored, passed, flaky = [], [], [], [], []
     lines, crash_notes, case_lines, samples = [], [], {}, {}
+    pending_differences = []
     planner_notes = []
     unchanged_notes = []
     for name in names:
@@ -504,10 +505,6 @@ def main(argv=None, *, runtime=None):
         if outcome["status"] == "pass":
             passed.append(name)
             continue
-        if require_review and not reference_reviewed(case_dir):
-            errored.append(name)
-            lines.append(f"- 🛑 `{name}`: the reference is not reviewed, so a mismatch cannot fail the pull request")
-            continue
         # A mismatch is confirmed by a second run. The simulator is deterministic, so a run that differs from the
         # first one is a flaky check, never evidence against the pull request.
         again_path, again_error = run_case(head_sim, case_dir, args.out, args.timeout, attempts=1, **runner_options)
@@ -535,7 +532,10 @@ def main(argv=None, *, runtime=None):
                     lines.append(f"- 🛑 `{name}`: two runs of the same input gave different steps or messages (non-deterministic), "
                                  "so the case proves nothing about the pull request")
                 continue
-        failed.append(name)
+        if require_review and not reference_reviewed(case_dir):
+            pending_differences.append(name)
+        else:
+            failed.append(name)
         shown = (outcome["exact"] + outcome["timing"])[:3]
         more = len(outcome["exact"]) + len(outcome["timing"]) - len(shown)
         lines.append(f"- ❌ `{name}`: " + "; ".join(shown) + (f"; and {more} more" if more > 0 else ""))
@@ -552,7 +552,7 @@ def main(argv=None, *, runtime=None):
 
     total = len(names)
     metrics = {"cases": total, "passed": len(passed), "failed": len(failed), "crashed": len(crashed),
-               "errors": len(errored), "flaky": len(flaky)}
+               "errors": len(errored), "flaky": len(flaky), "unreviewed_differences": len(pending_differences)}
     if samples:
         with open(os.path.join(args.out, "trace-samples.json"), "w") as handle:
             json.dump({chart_key(n): {"name": n, "sample": v} for n, v in samples.items()}, handle, separators=(",", ":"))
@@ -562,10 +562,11 @@ def main(argv=None, *, runtime=None):
         parts.append("The simulator, built from this pull request, died repeatedly on these inputs. "
                      "The base firmware's behavior is not established by this result alone.\n\n"
                      + "\n\n".join(crash_notes))
-    if failed:
+    if failed or pending_differences:
         blocks = []
-        for name in failed:
-            summary = f"❌ <code>{esc(name)}</code>: {esc(case_lines[name][:140])}"
+        for name in failed + pending_differences:
+            label = "Review pending" if name in pending_differences else "❌"
+            summary = f"{label} <code>{esc(name)}</code>: {esc(case_lines[name][:140])}"
             blocks.append(f"<details><summary>{summary}</summary>\n\n<!--chart:{chart_key(name)}-->\n\n"
                           f"{esc(case_lines[name])}\n\n</details>")
         parts.append("Cases whose steps or required messages differ from the reference (open one to see the reference and the produced "
@@ -614,6 +615,11 @@ def main(argv=None, *, runtime=None):
                              details=details, metrics=metrics)
     elif errored:
         result = make_result("sim", "error", title, f"{len(errored)} of {total} cases could not run",
+                             details=details, metrics=metrics)
+    elif pending_differences:
+        result = make_result("sim", "error", title,
+                             f"{len(pending_differences)} of {total} cases differ on repeat runs against "
+                             "unreviewed references. Attribution requires review.",
                              details=details, metrics=metrics)
     elif coverage_errors:
         result = make_result("sim", "error", title, f"{len(coverage_errors)} coverage or reference checks are incomplete",

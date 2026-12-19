@@ -323,6 +323,16 @@ class StageTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertEqual(data["status"], "error")
 
+    def test_unreviewed_v1_difference_is_repeated_and_reported(self):
+        code, data = self.run_stage(step_trace.record(result(steps=799)), release=True)
+        self.assertEqual((code, data["status"]), (1, "error"))
+        self.assertEqual(data["metrics"]["unreviewed_differences"], 1)
+        self.assertEqual(data["metrics"]["errors"], 0)
+        self.assertEqual(data["metrics"]["failed"], 0)
+        self.assertIn("Review pending", data["details"])
+        self.assertIn("799", data["details"])
+        self.assertIn("800", data["details"])
+
     def test_missing_reference_is_error(self):
         _, data = self.run_stage(None)
         self.assertEqual(data["status"], "error")
