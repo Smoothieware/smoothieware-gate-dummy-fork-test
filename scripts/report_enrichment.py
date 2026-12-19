@@ -31,7 +31,11 @@ def _gh(arguments, timeout=60, payload=None):
 
 def _script(name, arguments, timeout):
     """Run one trusted stage without the GitHub token; its log goes to the job log."""
-    environment = {key: value for key, value in os.environ.items() if key not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+    allowed = {'PATH', 'LANG', 'TMPDIR', 'SMOOTHIE_SIM_CHECKS'}
+    if name in ('ai_review.py', 'guidance.py'):
+        allowed.update(('AI_PUBLIC_SOURCE', 'AI_COPILOT', 'AI_COPILOT_MODEL', 'COPILOT_GITHUB_TOKEN',
+                        'AI_PAID_PROXY_URL', 'AI_API_KEY', 'AI_BASE_URL', 'AI_MODELS'))
+    environment = {key: value for key, value in os.environ.items() if key in allowed}
     done = subprocess.run([sys.executable, '-B', '-I', str(HERE / name), *arguments], env=environment, timeout=timeout)
     if done.returncode not in (0, 1):
         raise ValueError(name + ' exited with ' + str(done.returncode))
@@ -49,8 +53,10 @@ SEVERITY = {'pass': 0, 'skipped': 0, 'warn': 1, 'error': 2, 'fail': 3}
 
 def never_lower(checked, rerun):
     """The checks scanned the exact exported source; a later review may add findings but never clear them."""
-    if SEVERITY[rerun['status']] >= SEVERITY[checked['status']]:
-        return rerun
+    if rerun['status'] in ('error', 'fail'):
+        rerun = dict(rerun, status='warn')
+    if SEVERITY[rerun['status']] > SEVERITY[checked['status']]:
+        checked = dict(checked, status=rerun['status'])
     details = '\n\n'.join(part for part in (checked.get('details'), rerun.get('details')) if part)
     return dict(checked, summary=checked['summary'] + '; second review: ' + rerun['summary'], details=details)
 
@@ -70,8 +76,10 @@ class Enricher:
         diff, text = work / 'pr.diff', work / 'pr-text.txt'
         guidance = None
         try:
+            if os.environ.get('AI_PUBLIC_SOURCE') != '1':
+                raise ValueError('hosted review requires public source')
             payload = self.github(['-H', 'Accept: application/vnd.github.diff',
-                                   f'repos/{self.repository}/pulls/{number}'])
+                                   f"repos/{self.repository}/compare/{binding['base']}...{binding['head']}"])
             if len(payload) > MAX_DIFF:
                 raise ValueError('pull request diff exceeds the review limit')
             diff.write_bytes(payload)
@@ -80,6 +88,8 @@ class Enricher:
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             warn('read pull request diff', error)
             diff = None
+        target = root / 'review/ai-review.result.json'
+        reviewed = False
         if diff:
             try:
                 (work / 'review').mkdir()
@@ -87,9 +97,9 @@ class Enricher:
                                 '--sim-dir', str(self.sim_dir), '--firmware-version', generation,
                                 '--timeout', '100', '--attempts', '1'], 420)
                 record = _record(work / 'review/ai-review.result.json', 'ai-review')
-                target = root / 'review/ai-review.result.json'
                 record = never_lower(_record(target, 'ai-review'), record)
                 target.write_text(json.dumps(record), encoding='utf-8')
+                reviewed = True
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 warn('model review', error)  # the pattern scan record from the checks stays
             try:
@@ -99,9 +109,14 @@ class Enricher:
                 guidance = _record(work / 'guidance/guidance.result.json', 'guidance')
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 warn('contributor message', error)
+        if not reviewed:
+            record = _record(target, 'ai-review')
+            record['summary'] += ' (AI review unavailable)'
+            target.write_text(json.dumps(record), encoding='utf-8')
         charts, base = {}, ''
         try:
-            charts, base = self._charts(root, work / 'charts', f'pr-{number}/run-{run_id}')
+            folder = f"pr-{number}/run-{run_id}/attempt-{binding['workflow']['attempt']}"
+            charts, base = self._charts(root, work / 'charts', folder)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             warn('publish pictures', error)
         return guidance, charts, base
@@ -126,7 +141,12 @@ class Enricher:
                     break
                 except (ValueError, subprocess.SubprocessError) as error:
                     try:
-                        self.github([route + '?ref=gate-images'])
+                        existing = json.loads(self.github([route + '?ref=gate-images']))
+                        if (not isinstance(existing, dict) or existing.get('encoding') != 'base64'
+                                or not isinstance(existing.get('content'), str)
+                                or ''.join(existing['content'].split()) != json.loads(body)['content']):
+                            warn('publish picture ' + name, 'existing picture differs from this attempt')
+                            break
                         published[key] = chart
                         break
                     except (ValueError, subprocess.SubprocessError):

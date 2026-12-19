@@ -30,11 +30,19 @@ def read_input(source, name):
         return metadata.st_mode & 0o111, handle.read()
 
 
-def snapshot_files(source, destination, names):
+def snapshot_files(source, destination, names, *, additional=None):
     digest = hashlib.sha256()
     os.makedirs(destination)
-    for name in names:
-        mode, content = read_input(source, name)
+    additional = additional or {}
+    for name in additional:
+        if os.path.isabs(name) or any(part in ('', '.', '..') for part in name.split('/')):
+            raise ValueError('invalid additional snapshot path')
+    for name in sorted([*names, *additional]):
+        if name in additional:
+            path = Path(additional[name])
+            mode, content = read_input(path.parent, path.name)
+        else:
+            mode, content = read_input(source, name)
         target = Path(destination) / name
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open('xb') as handle:

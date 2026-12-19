@@ -57,6 +57,7 @@ class CiChecksTests(unittest.TestCase):
     def fixture(self, root, generation=1):
         profile = PROFILES['v2-prime' if generation == 2 else 'v1-lpc1768']
         cases = root / 'cases'; cases.mkdir()
+        (cases / 'inventory.json').write_text(json.dumps({'v1': ['one'], 'v2': ['one']}))
         selected = cases / 'v2' if generation == 2 else cases
         case = selected / 'one'; case.mkdir(parents=True)
         for name, data in {'config.txt': '# synthetic', 'input.gcode': 'G0 X10',
@@ -104,7 +105,7 @@ class CiChecksTests(unittest.TestCase):
                 records = [json.loads(path.read_text()) for path in (root / 'checks/results').rglob('*.result.json')]
                 self.assertEqual({record['stage'] for record in records}, set(EXPECTED_STAGES))
                 self.assertTrue((root / 'checks/report/comment.md').is_file())
-                self.assertEqual(len(runtime.calls), 3)
+                self.assertEqual(len(runtime.calls), 4)
                 self.assertTrue((root / 'checks/report/charts/size-release.svg').is_file())
                 review = next(record for record in records if record['stage'] == 'ai-review')
                 self.assertEqual(review['metrics']['requests_expected'], 0)
@@ -171,7 +172,7 @@ class CiChecksTests(unittest.TestCase):
 
     def test_retry_and_chart_cleanup_uncertainty_preserve_owned_container(self):
         module = self.module()
-        for failure_at in (2, 3):
+        for failure_at in (3, 4):
             with self.subTest(failure_at=failure_at), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory); prepared, batch, manifest, diff = self.fixture(root)
                 class Uncertain(Runtime):
@@ -179,6 +180,8 @@ class CiChecksTests(unittest.TestCase):
                     def run(self, source, arguments, **options):
                         if 'gate-size' in arguments: return super().run(source, arguments, **options)
                         self.replay_count += 1
+                        if self.replay_count == 1:
+                            return ProcessOutput(0, json.dumps(motion_data()).encode(), b'', False, None)
                         if self.replay_count >= failure_at:
                             return ProcessOutput(75, b'', b'Unverified owned container: gate-synthetic', False,
                                                  'container_cleanup_unverified')
@@ -190,3 +193,21 @@ class CiChecksTests(unittest.TestCase):
                 sim = json.loads((root / 'checks/results/sim/sim.result.json').read_text())
                 self.assertIn('gate-synthetic', sim['details'])
                 self.assertEqual(runtime.replay_count, failure_at)
+
+    def test_base_motion_drift_cannot_be_charged_to_candidate(self):
+        module = self.module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prepared, batch, manifest, diff = self.fixture(root)
+            class Drift(Runtime):
+                def run(self, source, arguments, **options):
+                    if 'gate-size' in arguments:
+                        return super().run(source, arguments, **options)
+                    data = motion_data()
+                    data['final_steps'][0] += 1
+                    return ProcessOutput(0, json.dumps(data).encode(), b'', False, None)
+            code = module.run(prepared, batch, manifest, diff, root / 'checks', Drift(1))
+            self.assertEqual(code, 2)
+            sim = json.loads((root / 'checks/results/sim/sim.result.json').read_text())
+            self.assertEqual(sim['status'], 'error')
+            self.assertIn('base differs', sim['details'])

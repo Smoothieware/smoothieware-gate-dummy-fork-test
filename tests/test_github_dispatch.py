@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from test_dispatch_identity import fixture
+from dispatch_identity import comparison_digest
 
 
 class GithubDispatchTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class GithubDispatchTests(unittest.TestCase):
         pr.update(title='$(touch injected)', body='ref: attacker', ref='attacker')
         self.assertEqual(module.request(policy, repository, workflow, pr), {
             'route': 'repos/owner/firmware/actions/workflows/51/dispatches',
-            'body': {'ref': 'master', 'inputs': {'pr_number': '23'}}})
+            'body': {'ref': 'master', 'inputs': {'pr_number': '23', 'comparison': comparison_digest(pr)}}})
 
     def test_invalid_api_identity_never_produces_a_request(self):
         module = self.module()
@@ -104,8 +105,9 @@ class GithubDispatchTests(unittest.TestCase):
             output = Path(directory) / 'receipt.json'
             def transport(command, **options):
                 self.assertEqual(json.loads(output.read_text())['status'], 'outcome-uncertain')
-                self.assertEqual(command[-5:], ['repos/owner/firmware/actions/workflows/51/dispatches',
-                                                '-f', 'ref=master', '-f', 'inputs[pr_number]=23'])
+                self.assertEqual(command[-7:], ['repos/owner/firmware/actions/workflows/51/dispatches',
+                                                '-f', 'ref=master', '-f', 'inputs[pr_number]=23',
+                                                '-f', 'inputs[comparison]=' + comparison_digest(pr)])
                 return ProcessOutput(0, json.dumps(data).encode(), b'', False, None)
             with mock.patch('sandbox_process.run', side_effect=transport) as call:
                 result = module.dispatch_once(policy, repository, workflow, pr, output)

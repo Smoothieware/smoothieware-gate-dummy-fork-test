@@ -19,6 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gate_result import validate_result, worst_status  # noqa: E402
 from mdkit import clip_markdown, esc, html_table, neutralize_mentions  # noqa: E402
 from profiles import EXPECTED_STAGES, validate_manifest  # noqa: E402
+from request_json import read_object  # noqa: E402
+from artifact_archive import MAX_FILE  # noqa: E402
 
 MARKER = "<!-- smoothie-gate-report -->"
 STAGE_ORDER = ["build", "sim", "size", "ai-review"]  # a prefix match: build-pr-release counts as "build"
@@ -35,23 +37,29 @@ MAX_COMMENT = 60000  # bytes; GitHub rejects comments above 65,536 characters; t
 
 def overall_status(results, problems):
     """A skipped check (for example a model outage) must not hide that the other checks passed."""
-    if not results and not problems:
+    if not results or problems:
         return "error"
+    # A compiler failure is attributable only with a working comparison build.
+    builds = {r.get("stage"): r["status"] for r in results}
+    for configuration in ("release", "debug"):
+        base = builds.get("build-base-" + configuration)
+        candidate = builds.get("build-pr-" + configuration)
+        if base in ("fail", "skipped", "error") or (candidate == "fail" and base != "pass"):
+            return "error"
     statuses = [("error" if r["status"] == "skipped" and (r.get("stage") in ("sim", "size")
                                                            or str(r.get("stage", "")).startswith("build-"))
-                 else r["status"]) for r in results] + (["error"] if problems else [])
+                 else r["status"]) for r in results]
     ran = [status for status in statuses if status != "skipped"]
     return worst_status(ran or statuses)
 
 
-def load_results(results_dir):
-    """Return (valid results, problems). Duplicated stage names are kept: build runs per build type."""
+def load_bundle(results_dir):
+    """Render the same manifest that was validated, even if the source changes."""
     results, problems = [], []
     for path in sorted(glob.glob(os.path.join(results_dir, "**", "*.result.json"), recursive=True)):
         try:
-            with open(path) as handle:
-                data = json.load(handle)
-        except (OSError, ValueError) as error:
+            data = read_object(path, MAX_FILE)
+        except (OSError, ValueError, RecursionError) as error:
             problems.append(f"{os.path.basename(path)}: unreadable ({error})")
             continue
         issues = validate_result(data)
@@ -60,14 +68,18 @@ def load_results(results_dir):
             continue
         results.append(data)
     manifest_path = os.path.join(results_dir, "manifest.json")
-    if os.path.exists(manifest_path):
-        try:
-            with open(manifest_path) as handle:
-                manifest = json.load(handle)
-            problems.extend(validate_manifest(manifest, [r["stage"] for r in results]))
-        except (OSError, ValueError) as error:
-            problems.append(f"manifest.json: unreadable ({error})")
+    manifest = None
+    try:
+        manifest = read_object(manifest_path, MAX_FILE)
+        problems.extend(validate_manifest(manifest, [r["stage"] for r in results]))
+    except (OSError, ValueError, RecursionError) as error:
+        problems.append(f"manifest.json: unreadable ({error})")
     results.sort(key=lambda r: (stage_rank(r["stage"]), r["title"]))
+    return results, problems, manifest
+
+
+def load_results(results_dir):
+    results, problems, _ = load_bundle(results_dir)
     return results, problems
 
 
@@ -83,8 +95,11 @@ def stage_rank(stage):
 def place_charts(text, charts, image_base):
     """Swap <!--chart:KEY--> tokens for <img> tags; without an image URL or a chart the token is dropped."""
     def swap(match):
-        chart = charts.get(match.group(1))
-        if not chart or not image_base:
+        chart = charts.get(match.group(1)) if isinstance(charts, dict) else None
+        if (not isinstance(chart, dict) or not image_base.startswith("https://")
+                or not isinstance(chart.get("file"), str)
+                or not re.fullmatch(r"[a-zA-Z0-9_-]+\.(svg|png)", chart["file"])
+                or not isinstance(chart.get("alt"), str)):
             return ""
         return (f'<img src="{html.escape(image_base.rstrip("/") + "/" + chart["file"], quote=True)}" '
                 f'alt="{html.escape(chart["alt"], quote=True)}" width="760">')
@@ -94,7 +109,7 @@ def place_charts(text, charts, image_base):
 def render_comment(results, problems, run_url, charts=None, image_base="", manifest=None):
     """Render the comment, shortening stage details until it fits. The contributor message comes last and is kept."""
     for limit in (MAX_DETAILS * 3, MAX_DETAILS, 6000, 3000, 1500, 400, 0):
-        comment = _render(results, problems, run_url, charts, image_base, manifest, limit)
+        comment = neutralize_mentions(_render(results, problems, run_url, charts, image_base, manifest, limit))
         if len(comment.encode("utf-8")) <= MAX_COMMENT:
             return comment
     note = "\n\n… (comment cut, see the run artifact)\n"
@@ -114,6 +129,8 @@ def _render(results, problems, run_url, charts, image_base, manifest, limit):
     guidance = next((r for r in results if r["stage"] == "guidance" and r["details"].strip()), None)
     overall = overall_status(checks, problems)
     lines = [MARKER, f"## 🛡️ smoothie-gate · {ICON[overall]} {overall}", "", VERDICT[overall], ""]
+    if run_url:
+        lines.append(f"<sub>🔗 Run and artifacts: {esc(run_url)}</sub>")
     if isinstance(manifest, dict):
         for label, key in (("Firmware profile", "profile"), ("Firmware upstream profile", "firmware_repository"), ("Board", "board"), ("Base revision", "base"),
                            ("Head revision", "head"), ("Toolchain", "toolchain"), ("Selected compiler version", "toolchain_version"),
@@ -143,15 +160,13 @@ def _render(results, problems, run_url, charts, image_base, manifest, limit):
         lines += ["", f"<details{is_open}><summary>{icon} <b>{esc(r['title'])}</b> · {esc(r['summary'])}</summary>", "",
                   place_charts(close_details(neutralize_mentions(clip_markdown(r["details"], limit * (2 if r["stage"] == "sim" else 1)))), charts or {}, image_base), "", "</details>"]
     if any(r["stage"].startswith("build-") and r["status"] == "pass" for r in checks):
-        lines += ["", "<sub>Compiler logs of successful builds are left out; they are in the run artifact.</sub>"]
+        lines += ["", "<sub>Successful compiler logs are omitted.</sub>"]
     if guidance:
         lines += ["", "---", "", "## 💌 A message for the contributor", "",
                   neutralize_mentions(clip_markdown(guidance["details"], MAX_DETAILS))]
     lines += ["", "---", "", "<sub>Size growth, review findings and warnings are advice for maintainers. "
               "Only a failed build, a forbidden blocking call, a simulator crash or an unexplained step mismatch "
               "fails the run.</sub>"]
-    if run_url:
-        lines.append(f"<sub>🔗 Full logs and artifacts: {run_url}</sub>")
     return "\n".join(lines) + "\n"
 
 
@@ -170,13 +185,7 @@ def main(argv=None):
     parser.add_argument("--charts", default="", help="charts.json written by charts.py")
     parser.add_argument("--image-base", default="", help="URL folder that holds the chart images")
     args = parser.parse_args(argv)
-    results, problems = load_results(args.results)
-    manifest = None
-    try:
-        with open(os.path.join(args.results, "manifest.json")) as handle:
-            manifest = json.load(handle)
-    except (OSError, ValueError):
-        pass  # load_results reports malformed manifests; legacy reports may have none.
+    results, problems, manifest = load_bundle(args.results)
     charts = {}
     if args.charts and os.path.exists(args.charts):
         try:

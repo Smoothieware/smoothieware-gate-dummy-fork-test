@@ -9,27 +9,84 @@ run-name: Smoothie gate report for run ${{ inputs.run_id }}
 on:
   workflow_dispatch:
     inputs:
+      pr_number:
+        description: Pull request to serialize and verify against the build
+        required: true
+        type: string
       run_id:
         description: Completed gate-build run to report
         required: true
         type: string
 
-permissions:
-  contents: write
-  actions: read
-  issues: write
-  pull-requests: write
-  checks: write
-  copilot-requests: write
+  pull_request_target:
+    types: [edited]
 
-# The authenticated worker's title is exactly "Smoothie gate PR <number>".
-# This serializes attempts for the same PR; the API adapter rejects other titles.
-concurrency:
-  group: gate-report-${{ inputs.run_id }}
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
+  withdraw:
+    if: github.event_name == 'pull_request_target' && github.event.changes.base.ref.from != ''
+    concurrency:
+      group: gate-report-pr-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      checks: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GATE_REF: ${{ vars.GATE_REF }}
+      SIM_REF: ${{ vars.SIM_REF }}
+      POLICY_JSON: ${{ vars.GATE_POLICY_JSON }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+    steps:
+      - name: Require immutable controller and simulator refs
+        run: |
+          set -euo pipefail
+          [[ "$GATE_REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+          [[ "$SIM_REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+      - name: Check out only the trusted reporter
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ vars.GATE_REPO }}
+          ref: ${{ vars.GATE_REF }}
+          path: gate
+          persist-credentials: false
+      - name: Withdraw approvals for superseded comparisons
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/retarget"
+          printf '%s' "$POLICY_JSON" > "$RUNNER_TEMP/retarget/policy.json"
+          python3 -B -I gate/scripts/github_config.py --policy "$RUNNER_TEMP/retarget/policy.json" \
+            --controller "$GITHUB_WORKSPACE/gate" --repository "$GITHUB_REPOSITORY" \
+            --gate-ref "$GATE_REF" --sim-ref "$SIM_REF" --out "$RUNNER_TEMP/retarget/config.json"
+          python3 -B -I gate/scripts/github_retarget.py --policy "$RUNNER_TEMP/retarget/policy.json" \
+            --pr-number "$PR_NUMBER" --out "$RUNNER_TEMP/retarget/receipts"
+      - name: Retain withdrawal journals
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gate-withdraw-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/retarget/receipts
+          if-no-files-found: ignore
+          retention-days: 7
+
   report:
+    if: github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: gate-report-pr-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+      issues: write
+      pull-requests: write
+      checks: write
+      copilot-requests: write
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -37,6 +94,7 @@ jobs:
       SIM_REF: ${{ vars.SIM_REF }}
       POLICY_JSON: ${{ vars.GATE_POLICY_JSON }}
       TARGET_REPOSITORY: ${{ github.repository }}
+      REPORT_PR: ${{ inputs.pr_number }}
       SOURCE_RUN_ID: ${{ inputs.run_id }}
     steps:
       - name: Require exact trusted pins and prepare private report state
@@ -45,6 +103,7 @@ jobs:
           set -euo pipefail
           [[ "$GATE_REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
           [[ "$SIM_REF" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+          [[ "$REPORT_PR" =~ ^[1-9][0-9]{0,9}$ ]]
           [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           mkdir "$RUNNER_TEMP/gate-reporter"
           printf '%s' "$POLICY_JSON" > "$RUNNER_TEMP/gate-reporter/policy.json"
@@ -64,6 +123,11 @@ jobs:
           ref: ${{ vars.SIM_REF }}
           path: sim
           persist-credentials: false
+
+      - name: Verify the simulator checker
+        continue-on-error: true  # optional enrichment only
+        run: |
+          python3 -B -I gate/scripts/github_checker.py --policy "$RUNNER_TEMP/gate-reporter/policy.json" --sim-dir "$GITHUB_WORKSPACE/sim"
 
       - name: Install GitHub Copilot CLI for the model review
         continue-on-error: true  # the gateway fallback still works without it
@@ -88,6 +152,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           AI_COPILOT: '1'
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN || github.token }}
+          AI_PAID_PROXY_URL: ${{ secrets.AI_PAID_PROXY_URL }}
           AI_API_KEY: ${{ secrets.AI_API_KEY }}
           AI_BASE_URL: ${{ vars.AI_BASE_URL }}
           AI_MODELS: ${{ vars.AI_MODELS }}
@@ -99,7 +164,7 @@ jobs:
             --repository "$TARGET_REPOSITORY" --gate-ref "$GATE_REF" --sim-ref "$SIM_REF" \
             --out "$RUNNER_TEMP/gate-reporter/config.json"
           python3 -B -I gate/scripts/github_publisher.py \
-            --policy "$RUNNER_TEMP/gate-reporter/policy.json" --run-id "$SOURCE_RUN_ID" \
+            --policy "$RUNNER_TEMP/gate-reporter/policy.json" --run-id "$SOURCE_RUN_ID" --pr-number "$REPORT_PR" \
             --out "$RUNNER_TEMP/gate-reporter/publication" \
             --sim-dir "$GITHUB_WORKSPACE/sim"
 

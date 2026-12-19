@@ -15,6 +15,7 @@ from profiles import EXPECTED_STAGES
 import artifact_safety
 import github_worker
 from test_github_worker import metadata
+from test_dispatch_identity import bind_run
 
 class CiArtifactTests(unittest.TestCase):
     def module(self):
@@ -72,7 +73,7 @@ class CiArtifactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); source, binding, original_pr = self.fixture(root)
             policy, run, pr, _, calls, api = metadata(binding['profile'])
-            policy['pins'] = copy.deepcopy(binding['execution_pins']); pr.update(copy.deepcopy(original_pr))
+            policy['pins'] = copy.deepcopy(binding['execution_pins']); pr.update(copy.deepcopy(original_pr)); bind_run(run, pr)
             execution = github_worker.prepare(policy, 101, 2, api)
             self.assertEqual(execution['binding'], binding)
             module.prepare(policy, execution, api, source, root/'artifact')
@@ -93,7 +94,7 @@ class CiArtifactTests(unittest.TestCase):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary); source, binding, original_pr = self.fixture(root)
                 policy, run, pr, _, calls, api = metadata(binding['profile'])
-                policy['pins'] = copy.deepcopy(binding['execution_pins']); pr.update(copy.deepcopy(original_pr))
+                policy['pins'] = copy.deepcopy(binding['execution_pins']); pr.update(copy.deepcopy(original_pr)); bind_run(run, pr)
                 execution = github_worker.prepare(policy, 101, 2, api)
                 pr_reads = 0
                 def changing(route):

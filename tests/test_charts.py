@@ -40,6 +40,9 @@ class ChartTests(unittest.TestCase):
         self.assertIn("+8 B", svg)
 
     def test_bad_data_is_rejected(self):
+        self.assertIsNone(charts.parse_chart(json.dumps({"label": "x", "rows": [["Flash", 1, 2]] * 2})))
+        self.assertIsNone(charts.parse_chart(json.dumps({"label": "x", "architecture": "stm32h745",
+            "rows": [["Flash", 8, 8]], "usage_rows": [["Flash", 8, 7]]})))
         self.assertIsNone(charts.parse_chart("not json"))
         self.assertIsNone(charts.parse_chart(json.dumps({"label": "x", "rows": [["Flash", "a", 1]]})))
         self.assertIsNone(charts.parse_chart(json.dumps({"label": "x", "rows": [["Evil", 1, 1]]})))

@@ -32,6 +32,24 @@ diff --git a/src/main.cpp b/src/main.cpp
 
 
 class DiffTests(unittest.TestCase):
+    def test_timer_read_and_cooperative_wait_do_not_block(self):
+        condition = "while ((us_ticker_read() - start) < value*1000)"
+        lines = [("+", 1, "uint32_t start = us_ticker_read();"),
+                 ("+", 2, condition + " {"), ("+", 3, "THEKERNEL->call_event(ON_IDLE, this);"),
+                 ("+", 4, "}"), ("+", 5, condition + ";"), ("+", 6, condition + " {}")]
+        hits = ai_review.scan_added({"src/clock.cpp": [{"lines": lines}]}, RULES, RULE_FOR)
+        self.assertEqual([(h["line"], h["blocking"]) for h in hits], [(2, False), (5, True), (6, True)])
+
+    def test_only_executable_calls_block(self):
+        lines = [(' ', 1, '/* example'), ('-', None, '*/'), ('+', 2, 'wait(5);'),
+                 ('+', 3, '*/ log("wait(5)");'), ('+', 4, 'auto s = R"txt('),
+                 ('+', 5, 'wait(2); )txt";'), ('+', 6, '#define wait(x) other(x)'),
+                 ('+', 7, '#define DELAY() wait(2)'), ('+', 8, 'int x = 1; /* wait(3) */ wait(4);'),
+                 ('+', 9, 'log("//"); wait(5);'), (' ', 10, 'wait(6);')]
+        files = {'src/fixture.cpp': [{'lines': lines}]}
+        hits = ai_review.scan_added(files, RULES, RULE_FOR)
+        self.assertEqual([h['line'] for h in hits if h['blocking']], [7, 8, 9])
+
     def test_header_like_added_line_cannot_redirect_later_hunks(self):
         diff = 'diff --git a/src/quirk.cpp b/src/quirk.cpp\n--- a/src/quirk.cpp\n+++ b/src/quirk.cpp\n@@ -1 +1 @@\n-int x;\n+++ ignored;\n@@ -20 +20 @@\n-int y;\n+wait(5);\n'
         hits = ai_review.scan_added(ai_review.parse_diff(diff), RULES, RULE_FOR)
@@ -138,6 +156,25 @@ class ClientTests(unittest.TestCase):
         self.assertIsNone(reply)
         self.assertIn("public", reason)
         request.assert_not_called()
+
+    def test_public_gateway_cannot_bypass_paid_proxy(self):
+        def request():
+            return urllib.request.Request(ai_review.DEFAULT_BASE_URL + "/chat/completions")
+        with mock.patch.dict(os.environ, {"AI_PUBLIC_SOURCE": "1", "NO_PROXY": "*", "AI_PAID_PROXY_URL": ""}):
+            with self.assertRaises(urllib.error.URLError):
+                ai_review.model_transport(request())
+            os.environ["AI_PAID_PROXY_URL"] = "http://test:fixture@proxy.invalid:8080"
+            req = request()
+            ai_review.model_transport(req)
+            self.assertEqual(req.host, "proxy.invalid:8080")
+            self.assertEqual(req.type, "https")
+            self.assertTrue(req.has_header("Proxy-authorization"))
+
+    def test_bad_reply_shape_cannot_abort_review(self):
+        for value in (None, [], {"choices": [1]}, {"choices": [{"message": {"content": "  "}}]}):
+            client = self.client(["test"])
+            with mock.patch.object(client, "_post", return_value=value):
+                self.assertIsNone(client.complete([])[0])
 
     def test_falls_back_to_next_model_after_retries(self):
         client = self.client()

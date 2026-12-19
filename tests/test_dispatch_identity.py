@@ -7,6 +7,11 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 
+def bind_run(run, pr):
+    import dispatch_identity
+    run['display_title'] = f"Smoothie gate PR {pr['number']} {dispatch_identity.comparison_digest(pr)}"
+
+
 def fixture():
     policy = {'repository': 'owner/firmware', 'repository_id': 17, 'default_branch': 'master',
               'workflow_id': 51, 'workflow_path': '.github/workflows/gate-pr.yml',
@@ -29,6 +34,7 @@ def fixture():
     manifest = {'profile': 'v2-prime', 'base': '2' * 40, 'head': '3' * 40,
                 'controller_sha256': '6' * 64,
                 'workflow': binding, 'execution_pins': copy.deepcopy(policy['pins'])}
+    bind_run(run, pr)
     return policy, repository, workflow, run, pr, manifest
 
 
@@ -156,3 +162,32 @@ class ArtifactSelectionTests(unittest.TestCase):
             else:listing={'total_count':0,'artifacts':[]}
             with self.subTest(mode=mode),self.assertRaises(ValueError):
                 dispatch_identity.select_artifact(identity,listing)
+
+class ContributionBranchTests(unittest.TestCase):
+    def test_repository_branch_pairs_and_retarget_without_commit_change(self):
+        import dispatch_identity
+        import github_dispatch
+        for profile, repo, branch, wrong in (
+                ('v2-prime', 'Smoothieware/SmoothieV2', 'unstable', 'edge'),
+                ('v1-lpc1768', 'Smoothieware/Smoothieware', 'edge', 'unstable')):
+            with self.subTest(profile=profile):
+                policy, repository, workflow, run, pr, _ = fixture()
+                policy.update(repository=repo, profile=profile, allowed_base_branches=[branch])
+                repository['full_name'] = repo
+                for key in ('repository', 'head_repository'):
+                    run[key]['full_name'] = repo
+                pr['base']['ref'] = branch
+                request = github_dispatch.request(policy, repository, workflow, pr)
+                self.assertEqual(request['body']['ref'], 'master')
+                identity = dispatch_identity.authenticate_run(run, repository, workflow, policy)
+                old = dispatch_identity.freeze_pr(identity, pr, policy)
+                old['controller_sha256'] = policy['pins']['controller_sha256']
+                self.assertFalse(dispatch_identity.artifact_problems(identity, pr, old, policy))
+                pr['base']['ref'] = 'master'
+                with self.assertRaises(ValueError):
+                    github_dispatch.request(policy, repository, workflow, pr)
+                policy['allowed_base_branches'].append('master')
+                self.assertTrue(dispatch_identity.artifact_problems(identity, pr, old, policy))
+                policy['allowed_base_branches'].append(wrong)
+                with self.assertRaises(ValueError):
+                    github_dispatch.request(policy, repository, workflow, pr)

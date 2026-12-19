@@ -1,0 +1,285 @@
+{
+  "repo": "Smoothieware/Smoothieware",
+  "firmware_version": 1,
+  "examples": [
+    {
+      "pr": 564,
+      "expect": [
+        "general",
+        "idle-starvation",
+        "blocking-wait"
+      ],
+      "why": "blocking ADC read (maintainer objection, not a wait call)",
+      "title": "Add option to oversample thermistor ADC values.",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/564#issuecomment-67695087",
+      "head": "5a8e3063eab1d71a33d563736a72e65d8077e73f",
+      "base": "7d669edc76432a0b5d56fc4a6f4734ecdbf2b426",
+      "label": "objection",
+      "split": "historical",
+      "revision_note": "Conversation identifies the PR. Exact commented commit unconfirmed.",
+      "diff_sha256": "07b92327b60523e21fc6f81880e6a4ef3d7afd6eb707063dfe971e3f4b3271ac"
+    },
+    {
+      "pr": 620,
+      "expect": [
+        "blocking-wait",
+        "idle-starvation"
+      ],
+      "why": "wait_ms(250) in ZProbe",
+      "title": "Implemented Servo controlled probe functionality at the ZProbe module.",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/620#discussion_r25105567",
+      "head": "f7d0b944a885334872254c2cb4cc9f0a4384113d",
+      "base": "b11df1d1943a9df48a8a6388d4da3a6871c341d4",
+      "label": "objection",
+      "split": "historical",
+      "diff_sha256": "78b3b4194cd9f778b3da23df4c6bed1744be90fe39423b48cba6e12cca4ae9f5"
+    },
+    {
+      "pr": 633,
+      "expect": [
+        "blocking-wait",
+        "busy-loop"
+      ],
+      "why": "wait_us and us_ticker_read loops in Iremitter",
+      "title": "Trigger your camera (IRemitter module)",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/633#discussion_r25560888",
+      "head": "72c859c7b755816772fd9fc715c1d48dc02c0400",
+      "base": "0e69debc2f5b025719a09fb4da544ece64ecb243",
+      "label": "objection",
+      "split": "historical",
+      "diff_sha256": "4c682981804f82a5c235b0e2111bdaa03b1ac22a10516135f9a3d2f7a5b0b245"
+    },
+    {
+      "pr": 955,
+      "expect": [
+        "idle-starvation"
+      ],
+      "why": "Maintainer objected to a loop starving ON_IDLE in SoftSerial_rx.cpp. Inspect file and line before scoring.",
+      "title": "Feature/spindle refactor",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/955#discussion_r69084904",
+      "head": "43fc35ec51ab71c48714fad644944bb6dc3c2a69",
+      "base": "a283d41443ad1730afef26bd75a42fe75b010924",
+      "label": "objection",
+      "split": "historical",
+      "diff_sha256": "0455b905146027ab0eb65bb33f0e9e98d5c9a60d66abb7c25ef24ca282857b3b"
+    },
+    {
+      "pr": 1219,
+      "expect": [
+        "blocking-wait"
+      ],
+      "why": "wait_us(1) in Max6675",
+      "title": "Thermocouple Amp Board: Max6675",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1219#discussion_r139724649",
+      "head": "a5ec718e16e2568c3481a032bacea5222f8cc57f",
+      "base": "a6bebc8be022eee67f9cb6b4bd7dd415c5964bed",
+      "label": "objection",
+      "split": "historical",
+      "diff_sha256": "7c8b6e7329e1eb2997fe9d52b2c02557a3da455af3abacc0269d2a5fa8c1c57a"
+    },
+    {
+      "pr": 1227,
+      "expect": [
+        "blocking-wait"
+      ],
+      "why": "wait() in StepperMotor enable delay",
+      "title": "Implement a post enable delay for stepper drivers",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1227#discussion_r143359036",
+      "head": "8fe4b1489d00f6301a74248d1532e1845dd0bd40",
+      "base": "ededcd52b342433c6554bb5300cc8cc55a9e10e6",
+      "label": "objection",
+      "split": "historical",
+      "diff_sha256": "91becfc1fb083197fa63e7abb155eddb9cae90150541a7a60b3fcc568bf81a69"
+    },
+    {
+      "pr": 1447,
+      "expect": [
+        "blocking-wait",
+        "safe-delay"
+      ],
+      "why": "wait/safe_delay in the TMC2208/9 driver",
+      "title": "TMC2208 and TMC2209 support (includes improvements)",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1447#discussion_r396129461",
+      "head": "4b11eefc9d0b2d1cb44314733bc480fb1ef7a374",
+      "base": "d0a94b5a06f0283a00a4261166f57ab2a55cef5b",
+      "label": "objection",
+      "split": "historical",
+      "diff_sha256": "fe9349837495416ed7f687d44df65c8dbd22284069fa8d1cda79fd448e02fc46"
+    },
+    {
+      "pr": 1488,
+      "expect": [
+        "blocking-wait"
+      ],
+      "why": "wait() in software SPI",
+      "title": "Software SPI support",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1488#issuecomment-685461555",
+      "head": "e37ed65884ecee1441bccff38b950d663ebd88c4",
+      "base": "107403b593484af04fe308bb9b5818a3db1c72bd",
+      "label": "objection",
+      "split": "historical",
+      "revision_note": "Conversation identifies the PR. Exact commented commit unconfirmed.",
+      "diff_sha256": "28f2fd984b694f9cb1c8f9cb71d4c0b5baca6757bbbc9c68c99ef7ff178b0d55"
+    },
+    {
+      "pr": 1546,
+      "title": "Block: clamp deceleration ticks to total move ticks",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1546",
+      "head": "86b790157d9d874089b7985f98f5afa525074043",
+      "base": "d9ad174304504bd11a6a8efa1cb4a0653b0e0692",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "5e6bff8281038a3475339e6f6968a231e2b90d6d8ca5c791821602aa49b77158"
+    },
+    {
+      "pr": 1547,
+      "title": "Fix race between the step ticker ISR and the planner on the Block ",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1547",
+      "head": "6cdae24608f2a7b3fd0ed9c3fcf49721c0052939",
+      "base": "d9ad174304504bd11a6a8efa1cb4a0653b0e0692",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "6fa2d049d1986ef6fdb0ed1cdd56fdecced3d40bad03439b718d63724b734d10"
+    },
+    {
+      "pr": 1518,
+      "title": "Fix Probe when in G20 mode to use coordinates specified in inches.",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1518",
+      "head": "48058fbf4cb9742fb84d65c2f91426c337c1a42d",
+      "base": "ffa5e68004e9dc02a2df7fda94033fae9e48bbf2",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "7b87a2759ad40c26d9326a1478a427bd7bcf1719857a99dfef5201d705396dd2"
+    },
+    {
+      "pr": 1516,
+      "title": "Convert units to mm when in G20 Inch mode for G92.3 and G92.4",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1516",
+      "head": "4e5b4908819027eef4f6d783b3073a0327b82edc",
+      "base": "7118986d0a04dca0eb529da7c1b17e72fb80c680",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "f6e225fef784a4a1b13f21e5c4a6a31417e1fd1f241987df4c13002935af0d99"
+    },
+    {
+      "pr": 1490,
+      "title": "use correct constants in CartesianSolution",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1490",
+      "head": "b85b674288c7f725d031b27fb5c7d8c5aea70398",
+      "base": "107403b593484af04fe308bb9b5818a3db1c72bd",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "56c0bb68bc6d765b702f82bcebcefd4de70d64219927109a5d24d666a2126034"
+    },
+    {
+      "pr": 1485,
+      "title": "add a controlled stop to conveyor which (presuming the last block is \u2026",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1485",
+      "head": "9cb64c2e41c6c50c11a306952e9123a9de7a95a0",
+      "base": "d5ffe0bf436fe7371c2e67b014cdba668bb8edaf",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "9a85b68a51d89773053de19d363e109fb19bfc002793e9f124f83b3c84da3880"
+    },
+    {
+      "pr": 1483,
+      "title": "add continuous jog mode",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1483",
+      "head": "3bed795a0f52e4e3b17e1c3f6cc9e9b9d90222c6",
+      "base": "d1c5199829e02bfe7bd1561ba270b8d48f158534",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "c8c029520297c6beb4319004ae37e35140ec93fc2e4e8de190ad160e01258f7b"
+    },
+    {
+      "pr": 1469,
+      "title": "Fix/usbserial hang",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1469",
+      "head": "30494f8e6976ecc7a72b2503ba33fcbeb0624336",
+      "base": "8f9be6f801d723a86dfef1dfae6bc975572da2a2",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "7c9600af284f7c087c70cfa59e1a5614f3ec6ba087aacddeeb19c809cb8bf3fa"
+    },
+    {
+      "pr": 1464,
+      "title": "Fix hard limits (issue #1463)",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1464",
+      "head": "4d986a99cd0f5f9bc923c058b82ebc400718635d",
+      "base": "7ed31d6fa6829379c0500628cd7dc681bc5cc8f0",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "c5debe1bf8181a92cced95044f57ff14ece04ace8cfaf3fc9c44698a743e52f6"
+    },
+    {
+      "pr": 1455,
+      "title": "Add M48 Measure Z-Probe repeatability",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1455",
+      "head": "459a3dff18e78c2a6fe031f7844351cd232171e6",
+      "base": "1f47a6dd50adf0d3ecac74273b2726d9825b978c",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "19e8694c02b997350c71ac35188efb498356e710e7bb6b078f1be744249c4593"
+    },
+    {
+      "pr": 1451,
+      "title": "Add G43.2 which is a non standard gcode but sets the tool offset and \u2026",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1451",
+      "head": "2a8987ba1693e62fa6c0346cdc08868b766bcb74",
+      "base": "f2235593c24da8cc4acd2631e94af5f37f412278",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "1c9d7e7a619aa0fdd349739830a78922883cb2d5c9096151545dd97a094ede87"
+    },
+    {
+      "pr": 1444,
+      "title": "Various changes affecting rotary delta and rotary delta calibration.",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1444",
+      "head": "3173a6e3512c975031de384c8fd2dac856eb963d",
+      "base": "eed2f5b7bd20daea14e1add2d8b30205969a461f",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "de6858d267cccc0a7ab44d358747c90c36e1b0a435fa9d976fbb94bfbcfb46c2"
+    },
+    {
+      "pr": 1436,
+      "title": "fixed dwell time",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1436",
+      "head": "443a99077a1a8d30f9c2514d0fa96188b268a09e",
+      "base": "02d9d80ebd14117a14219b6db12b5c6f39769ac2",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "751a28afeed21d7c70d070cb9373bc7fa36fefbfae4e5452864ff003cd0331fd"
+    },
+    {
+      "pr": 1433,
+      "title": "Add support OLED sh1106",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1433",
+      "head": "5229e5f5ba87b5bddd5b102c4e7fdd74b1291806",
+      "base": "4fd36326b454e2923ee6fa2511265cbbe76053de",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "02d8efa817496c8939120e44b4414aff94d9a3f4e3389399f962e25470f44f49"
+    },
+    {
+      "pr": 1405,
+      "title": "add echo command to shell commands",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/1405",
+      "head": "6cdba2650ebb4b53ef173504042c41c5abf36d07",
+      "base": "2b729e60474399af07a1cb1cc4450a1fb150515a",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "b6cc03f117bd7b515f3d244f4de9d2a51bc145964cf86b40d3de30b8d2c11ab4"
+    },
+    {
+      "pr": 955,
+      "title": "Feature/spindle refactor",
+      "source": "https://github.com/Smoothieware/Smoothieware/pull/955",
+      "head": "b26e00486b856e64d558d7b3c1d954f06d0d3bfa",
+      "base": "a283d41443ad1730afef26bd75a42fe75b010924",
+      "label": "merged",
+      "split": "historical",
+      "diff_sha256": "2b624e4f99a2f7176dd43490030b0b97604ab1dda3439dce443e0ccba8d6b35d"
+    }
+  ]
+}

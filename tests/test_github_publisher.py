@@ -15,6 +15,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 import test_ci_artifact as artifact_fixture
 from test_github_worker import metadata
+from test_dispatch_identity import bind_run
 import ci_artifact
 
 
@@ -24,6 +25,7 @@ class SyntheticApi:
         self.policy, run, self.pr, self.values, _, self.metadata = metadata()
         self.policy['pins'] = copy.deepcopy(binding['execution_pins'])
         self.pr.update(original_pr); run.update(status='completed', conclusion='success')
+        bind_run(run, self.pr)
         if failure == 'bad-check':
             record=json.loads((source/'sim/sim.result.json').read_text());record['status']='fail'
             (source/'sim/sim.result.json').write_text(json.dumps(record))
@@ -86,34 +88,73 @@ class PublisherTests(unittest.TestCase):
         for failure,expected in [(None,'success'),('bad-check','failure'),('missing','failure'),('github-link','success')]:
             with self.subTest(failure=failure),tempfile.TemporaryDirectory() as temporary:
                 root=Path(temporary);api=SyntheticApi(root,failure)
-                result=module.publish(api.policy,101,api,root/'publication',{'id':42,'login':'gate[bot]'})
+                result=module.publish(api.policy,101,api,root/'publication',{'id':42,'login':'gate[bot]','app_id':77})
                 self.assertEqual(result['status'],'published')
                 self.assertEqual(len(api.writes),2)
-                self.assertEqual(api.writes[0][2]['head_sha'],api.pr['head']['sha'])
-                self.assertEqual(api.writes[0][2]['conclusion'],expected)
+                check_index = 1 if expected == 'success' else 0
+                self.assertEqual(api.writes[check_index][2]['head_sha'],api.pr['head']['sha'])
+                self.assertEqual(api.writes[check_index][2]['conclusion'],expected)
                 self.assertEqual(json.loads((root/'publication/check.json').read_text())['status'],'published')
                 self.assertEqual(json.loads((root/'publication/comment.json').read_text())['status'],'published')
                 self.assertIn(api.pr['head']['sha'],(root/'publication/report/report.html').read_text())
+
+    def test_wrong_concurrency_group_prevents_publication(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            api = SyntheticApi(root, None)
+            with self.assertRaisesRegex(ValueError, 'concurrency group'):
+                self.module().publish(api.policy, 101, api, root/'publication',
+                                      {'id': 42, 'login': 'gate[bot]'}, expected_pr=999)
+            self.assertEqual(api.writes, [])
+
+    def test_missing_artifact_cannot_publish_on_a_new_head_or_base(self):
+        for side, field, value in [('head', 'sha', '9'*40), ('base', 'sha', '8'*40), ('base', 'ref', 'master')]:
+            with self.subTest(side=side, field=field), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                api = SyntheticApi(root, 'missing')
+                api.pr[side][field] = value
+                with self.assertRaisesRegex(ValueError, 'stale or unbound'):
+                    self.module().publish(api.policy, 101, api, root/'publication',
+                                          {'id':42, 'login':'gate[bot]', 'app_id':77})
+                self.assertEqual(api.writes, [])
 
     def test_stale_pr_prevents_any_write(self):
         module=self.module()
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);api=SyntheticApi(root,'stale')
-            with self.assertRaises(ValueError):module.publish(api.policy,101,api,root/'publication',{'id':42,'login':'gate[bot]'})
+            with self.assertRaises(ValueError):module.publish(api.policy,101,api,root/'publication',{'id':42,'login':'gate[bot]','app_id':77})
             self.assertEqual(api.writes,[])
 
-    def test_uncertain_write_or_wrong_readback_stops_without_retry_or_comment(self):
-        module=self.module()
-        for failure in ('network','readback'):
-            with self.subTest(failure=failure),tempfile.TemporaryDirectory() as temporary:
-                root=Path(temporary);api=SyntheticApi(root,failure);out=root/'publication'
-                result=module.publish(api.policy,101,api,out,{'id':42,'login':'gate[bot]'})
-                self.assertEqual(result['status'],'outcome-uncertain')
-                self.assertEqual(len(api.writes),1)
-                self.assertEqual(json.loads((out/'check.json').read_text())['status'],'outcome-uncertain')
-                self.assertFalse((out/'comment.json').exists())
-                with self.assertRaises(ValueError):module.publish(api.policy,101,api,out,{'id':42,'login':'gate[bot]'})
-                self.assertEqual(len(api.writes),1)
+    def test_uncertain_publication_never_retries_or_approves_before_comment(self):
+        module = self.module()
+        bot = {'id':42, 'login':'gate[bot]', 'app_id':77}
+        for failure in ('network', 'comment-network', 'readback'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                api = SyntheticApi(root, failure)
+                out = root / 'publication'
+                result = module.publish(api.policy, 101, api, out, bot)
+                self.assertEqual(result['status'], 'outcome-uncertain')
+                count = 2 if failure == 'readback' else 1
+                self.assertEqual(len(api.writes), count)
+                journal = 'check.json' if count == 2 else 'comment.json'
+                self.assertEqual(json.loads((out / journal).read_text())['status'], 'outcome-uncertain')
+                if count == 1:
+                    self.assertFalse(api.checks)
+                with self.assertRaises(ValueError):
+                    module.publish(api.policy, 101, api, out, bot)
+                self.assertEqual(len(api.writes), count)
+
+    def test_repeated_attempt_requires_reconciliation_even_with_fresh_directory(self):
+        module = self.module()
+        bot = {'id':42, 'login':'gate[bot]', 'app_id':77}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            api = SyntheticApi(root)
+            module.publish(api.policy, 101, api, root / 'first', bot)
+            with self.assertRaisesRegex(ValueError, 'reconciliation'):
+                module.publish(api.policy, 101, api, root / 'second', bot)
+            self.assertEqual(len(api.writes), 2)
 
     def test_newer_failed_check_without_comment_blocks_older_success(self):
         module=self.module()
@@ -149,4 +190,4 @@ class PublisherTests(unittest.TestCase):
             root=Path(temporary);policy=root/'policy.json';policy.write_text('{"repository":"owner/firmware"}')
             for verdict,expected in [('pass',0),('warn',0),('fail',1),('error',2)]:
                 with self.subTest(verdict=verdict),mock.patch.object(module,'publish',return_value={'status':'published','verdict':verdict}),contextlib.redirect_stdout(io.StringIO()):
-                    self.assertEqual(module.main(['--policy',str(policy),'--run-id','101','--out',str(root/'out')]),expected)
+                    self.assertEqual(module.main(['--policy',str(policy),'--run-id','101','--pr-number','23','--out',str(root/'out')]),expected)

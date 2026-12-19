@@ -1,6 +1,6 @@
 # AI review
 
-The AI review stage reads the pull request diff and the PR text and reports findings. It informs maintainers. It fails a run in one case only: a verbatim forbidden call (`wait`, `wait_ms`, `wait_us`, `sleep`, or a busy loop on `us_ticker_read`) found by the pattern scan, using the rules in `prompts/rules.json`. A model outage gives the status `skipped`.
+The AI review stage reads the pull request diff and the PR text and reports findings. It informs maintainers. For V1, a deterministic finding can block the change for a verbatim forbidden call (`wait`, `wait_ms`, `wait_us`, `sleep`, or a busy loop on `us_ticker_read`) found by the pattern scan, using the rules in `prompts/rules.json`. For V2 the scanner reads smoothie-sim’s `rules.json`, including `v2_calls`. Calls such as `safe_sleep` need context and remain advisory. Model output never decides the verdict.
 
 ## How it works
 
@@ -16,11 +16,15 @@ GitHub Models was the first choice in the plan. It no longer exists: the GitHub 
 Two providers are tried in this order.
 
 1. **GitHub Copilot CLI**, when `AI_COPILOT=1` and `COPILOT_GITHUB_TOKEN` is set (the report workflow sets both). The workflow passes its own token with the `copilot-requests: write` permission, which bills a personal repository to its owner's Copilot allowance. For an organization repository without Copilot billing, set the `COPILOT_GITHUB_TOKEN` Actions secret to a token of an account that has Copilot. The CLI runs with every tool disabled, in an empty folder. `AI_COPILOT_MODEL` chooses a model (default `auto`).
-2. **An OpenAI-compatible chat endpoint**, when Copilot is off or fails. The default is the Kilo Gateway free router `kilo-auto/free`, called directly without a key. Change it with `AI_BASE_URL`, `AI_MODELS` and `AI_API_KEY`. Kilo requires `AI_PUBLIC_SOURCE=1`, which the workflow derives from the repository's visibility, because free models may log requests.
+2. **An OpenAI-compatible chat endpoint**, when Copilot is off or fails. The default is the Kilo Gateway free router `kilo-auto/free`, through an authenticated paid proxy. Configure the reporter secret `AI_PAID_PROXY_URL` using an approved proxy. If it is absent, Kilo is unavailable. Change it with `AI_BASE_URL`, `AI_MODELS` and `AI_API_KEY`. Kilo requires `AI_PUBLIC_SOURCE=1`, which the workflow derives from the repository's visibility, because free models may log requests.
 
 If neither answers, the AI review reports unavailable and the pattern scan from the checks stays.
 
-## Replay results (2026-10-20)
+## Deterministic replay (2026-12-19)
+
+The [pinned replay](tuning-prompts.md) used no model. V2 blocked none of seven merged changes. Three drew eleven timing questions. The scan missed the maintainer’s objection to the option letter in the original M922 change. V1 blocked none of sixteen merged changes. One cooperative timer loop drew a warning. Five of eight objection snapshots matched an expected category. The scan missed the ADC concern, warned on a short wait and found a different issue in the spindle change. The historical set includes tuning examples and cannot estimate performance on unseen contributions.
+
+## Model replay results (2026-10-20)
 
 The replay (`scripts/replay_review.py`, PR list in `replay/prs.json`) ran the stage on 8 rejected and 15 merged Smoothieware PRs with the models `dots-3` then `nemotron-3-ultra`. No run was skipped.
 

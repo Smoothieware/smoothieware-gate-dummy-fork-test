@@ -14,11 +14,12 @@ class Profile:
     elf: str
     simulator: str
     repository: str
+    contribution_branch: str
 
 
 PROFILES = {
-    'v1-lpc1768': Profile('v1-lpc1768', 1, 'LPC1768', 'gcc48', '.', 'LPC1768/main.elf', 'smoothie-sim', 'Smoothieware/Smoothieware'),
-    'v2-prime': Profile('v2-prime', 2, 'Prime', 'gcc10', 'Firmware', 'Firmware/smoothiev2_Prime/smoothiev2.elf', 'smoothie-sim-v2', 'Smoothieware/SmoothieV2'),
+    'v1-lpc1768': Profile('v1-lpc1768', 1, 'LPC1768', 'gcc48', '.', 'LPC1768/main.elf', 'smoothie-sim', 'Smoothieware/Smoothieware', 'edge'),
+    'v2-prime': Profile('v2-prime', 2, 'Prime', 'gcc10', 'Firmware', 'Firmware/smoothiev2_Prime/smoothiev2.elf', 'smoothie-sim-v2', 'Smoothieware/SmoothieV2', 'unstable'),
 }
 EXPECTED_STAGES = ('build-base-release', 'build-base-debug', 'build-pr-release', 'build-pr-debug',
                    'size', 'sim', 'ai-review')
@@ -76,7 +77,14 @@ def validate_manifest(manifest, stages):
     if set(expected) != set(EXPECTED_STAGES):
         problems.append('expected_stages does not match the required checks')
     expected = EXPECTED_STAGES
+    if any(not isinstance(stage, str) for stage in stages):
+        problems.append('invalid result stage name')
+        return problems
     counts = Counter(stages)
+    for stage in sorted(set(counts) - set(expected) - {'guidance'}):
+        problems.append(f'unexpected stage: {stage}')
+    if counts['guidance'] > 1:
+        problems.append('duplicate stage: guidance')
     for stage in expected:
         if not counts[stage]:
             problems.append(f'missing required stage: {stage}')

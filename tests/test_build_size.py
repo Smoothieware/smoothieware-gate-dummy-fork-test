@@ -246,6 +246,13 @@ class SizeTests(unittest.TestCase):
         self.assertIn(f"{size.STM32_CAPACITY['Flash'] - 48:,}", text)
         self.assertIn("-16", text)
 
+    def test_v2_bank_overflow_due_to_gap_is_named_even_without_growth(self):
+        rows = [dict(memory="ITCM", reference=16, candidate=16, delta=0,
+                     reference_footprint=16, candidate_footprint=65537)]
+        text = size.table("Release", {"rows": rows, "top_symbol_changes": []}, "size", "stm32h745")
+        self.assertIn("exceeds capacity in ITCM", text)
+        self.assertNotIn("-O0", text)
+
     def test_default_warning_limits_are_strict(self):
         defaults = {a.dest: a.default for a in size.argparse.ArgumentParser()._actions}  # noqa: F841
         import inspect

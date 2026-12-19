@@ -1,0 +1,87 @@
+{
+  "repo": "Smoothieware/SmoothieV2",
+  "firmware_version": 2,
+  "examples": [
+    {
+      "pr": 13,
+      "base": "be9edb838c36cd75b2c980eccc7a397421daf708",
+      "head": "743e50303793aa319ad624acd901267e9fabad43",
+      "title": "MPG: add feedrate override and spindle speed control",
+      "source": "https://github.com/Smoothieware/SmoothieV2/pull/13#issuecomment-7359418866",
+      "label": "objection",
+      "split": "held-out",
+      "why": "The maintainer objected to using M922 F for the per-pulse percentage. The accepted version uses P. Judge this manually, since a generic finding does not establish detection.",
+      "diff_sha256": "63c7b29ab806b963471093e06afc9bce5d65d549f69ecbb6504a82b03e3a3a24"
+    },
+    {
+      "pr": 13,
+      "base": "be9edb838c36cd75b2c980eccc7a397421daf708",
+      "head": "a0bf3327783332d252db22391112f8fa21dccc47",
+      "title": "MPG: add feedrate override and spindle speed control",
+      "source": "https://github.com/Smoothieware/SmoothieV2/pull/13",
+      "label": "merged",
+      "split": "held-out",
+      "diff_sha256": "8b34911df77c207e7ab2b06f3bc3b54a4a95639d67472e3e9326de2e84c89f41"
+    },
+    {
+      "pr": 10,
+      "base": "e9eef522aa4bae253027f2ac36e247e20b4e362c",
+      "head": "01cdb71ea283a2ea764bc13fed4a09869b31bf07",
+      "title": "Fix/sd read dcache",
+      "source": "https://github.com/Smoothieware/SmoothieV2/pull/10",
+      "label": "merged",
+      "split": "held-out",
+      "diff_sha256": "209a23fa77986fc0e4b937752fd80d899a1269fa4ad13586397d5d6957cd12d1"
+    },
+    {
+      "pr": 9,
+      "base": "2a21c0108b1d095ecd8b2b9358e94055f053c003",
+      "head": "3df00c224b9cad60787172d990b7978a7d54f90e",
+      "title": "Add backlash compensation for axis",
+      "source": "https://github.com/Smoothieware/SmoothieV2/pull/9",
+      "label": "merged",
+      "split": "calibration",
+      "diff_sha256": "5ef752bced90b91737433d51a4892242ef0fcf078863f13fe3998e6b725ab42e"
+    },
+    {
+      "pr": 8,
+      "base": "e66821ee232010529275cb72c2ad7585c9de2313",
+      "head": "4a8dad6f598d762345413518a32ba7c760bf0048",
+      "title": "Added instant pause or feed hold.",
+      "source": "https://github.com/Smoothieware/SmoothieV2/pull/8",
+      "label": "merged",
+      "split": "held-out",
+      "diff_sha256": "6990d7a09fe20ed58891912401a89e7112b9914f39dc86a1c22c873cbaf62776"
+    },
+    {
+      "pr": 7,
+      "base": "f3c179efdebc7a014ba507ce6894f5aadf6109fc",
+      "head": "94bdc0f79c04cea25f874f050b1d1d8ecdb4f160",
+      "title": "Lathe",
+      "source": "https://github.com/Smoothieware/SmoothieV2/pull/7",
+      "label": "merged",
+      "split": "calibration",
+      "diff_sha256": "d15e35abdd420b7fc25cc0c93ae24f93d7904d989674dcc5534d9b5bc627c2a8"
+    },
+    {
+      "pr": 5,
+      "base": "2ce2e7d4abe68b85cb73bdd0bd98a488ad336a85",
+      "head": "328d8361812ecaaac82fea3f5f1e687473159c62",
+      "title": "New slaved axis method",
+      "source": "https://github.com/Smoothieware/SmoothieV2/pull/5",
+      "label": "merged",
+      "split": "calibration",
+      "diff_sha256": "5a06f68ab6731e0e449e11eb22c9bba8d1000b976551daed8322c2ca5ff0a0fd"
+    },
+    {
+      "pr": 1,
+      "base": "9ae4a9637b2707be156ddf4da18582db7ae84fc4",
+      "head": "9f78be0bc89d78df94634ca84f1c45337573e7cd",
+      "title": "Add Lathe and ELS modules",
+      "source": "https://github.com/Smoothieware/SmoothieV2/pull/1",
+      "label": "merged",
+      "split": "calibration",
+      "diff_sha256": "adce613d4fbc6053a91aa3eded7def726235863a38fd06789c30e9004684272c"
+    }
+  ]
+}

@@ -4,7 +4,7 @@ Automatic checks for Smoothieware pull requests, run as GitHub Actions. Output i
 
 ## Status
 
-Design only. No workflow, script or reference data exists. Do not describe anything as working until it has run; the README marks unbuilt parts **Planned**, remove that tag only after the part is verified.
+Both profiles have local build and simulation results. Check documentation/limits.md for release gaps. Keep live fork acceptance, reference approval and local tests distinct. Describe only verified behaviour.
 
 ## Purpose and principles
 
@@ -13,7 +13,7 @@ Design only. No workflow, script or reference data exists. Do not describe anyth
 - Reuse smoothie-sim (`../smoothie-sim`: `run_checks.sh`, `checkers/`, `rules.json`, the existing `workflow_dispatch` workflow described in its `documentation/github-actions.md`). Extend it or call it; do not duplicate its checkers. If a gate need belongs in smoothie-sim, change smoothie-sim.
 - Size reporting follows the rule in `../CLAUDE.md`: same board, toolchain and build settings for base and PR, both optimized (default) and unoptimized builds, flash and RAM totals with signed byte differences, base revision named.
 
-## Layout (planned, create when needed)
+## Layout
 
 - `.github/workflows/` workflow files. Inputs reach the shell through environment variables, never interpolated into scripts.
 - `cases/<name>/` simulator case: G-code, machine config, expected step trace. Cases must be varied: machine kinds (Cartesian, delta, CoreXY, SCARA, rotary) and uses (print, mill, laser, probing, homing, arcs, tool change).
@@ -24,8 +24,8 @@ Design only. No workflow, script or reference data exists. Do not describe anyth
 
 ## Rules specific to this project
 
-- Security: PRs come from forks. Never run PR code with secrets available. Use `pull_request_target` only to comment, check out untrusted code in a job without secrets. Treat PR title, branch name, diff text and file content as untrusted input, including in AI prompts (prompt injection): the model output is advice and must not drive shell commands.
-- AI inference: GitHub Models was retired on 2026-07-30; use an OpenAI-compatible endpoint, default the Kilo Gateway free tier (`documentation/ai-review.md`). Handle rate limits and failure by posting "AI review unavailable" and continuing, never failing the run on it. Set the maximum output tokens to the model limit and control length through the prompt.
+- Security: PRs come from forks. Never run PR code with secrets available. Restrict `pull_request_target` to trusted metadata dispatch and withdrawal of superseded checks. Run untrusted code only inside the isolated worker without secrets. Treat PR title, branch name, diff text and file content as untrusted input, including in AI prompts (prompt injection): the model output is advice and must not drive shell commands.
+- AI inference: GitHub Models was retired on 2026-07-30; use an OpenAI-compatible endpoint, use the Kilo Gateway free tier only for public sources through the approved paid proxy (`documentation/ai-review.md`). Handle rate limits and failure by posting "AI review unavailable" and continuing, never failing the run on it. Set the maximum output tokens to the model limit and control length through the prompt.
 - Report: one comment per PR, edited in place (marker comment), size table, collapsed details, link to the full artifact. Never post secrets or full logs.
 - Step references: an intended behaviour change updates the reference trace in the same PR with a stated reason. Never regenerate references automatically to make a run pass.
 - Determinism: pin the toolchain version, runner image and simulator revision; name them in the report.

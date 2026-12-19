@@ -4,6 +4,7 @@ A stage writes <stage>.result.json; the reporter reads only these files.
 Schema documentation: documentation/result-schema.md. Standard library only.
 """
 import json
+import math
 import sys
 
 STATUSES = ("pass", "warn", "fail", "skipped", "error")
@@ -32,7 +33,8 @@ def validate_result(data):
     metrics = data.get("metrics")
     if isinstance(metrics, dict):
         for name, value in metrics.items():
-            if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            if (isinstance(value, bool) or not isinstance(value, (int, float, str))
+                    or isinstance(value, float) and not math.isfinite(value)):
                 problems.append(f"metric '{name}' must be a number or string")
     return problems
 

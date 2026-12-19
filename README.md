@@ -5,20 +5,24 @@
 
 > This README is the short version. Full documentation: [documentation/](documentation/README.md).
 
-smoothie-gate checks [Smoothieware](https://github.com/Smoothieware/Smoothieware) changes. It builds the firmware, compares its size with the base revision, reviews the diff and replays motion through [smoothie-sim](../smoothie-sim). The local command produces a report; the GitHub workflows are under development. Maintainers decide what to do with the results.
+Use smoothie-gate to compare a firmware change with its base on [SmoothieV2](https://github.com/Smoothieware/SmoothieV2) Prime or [Smoothieware](https://github.com/Smoothieware/Smoothieware) V1 LPC1768. You get two build comparisons, a code review and a motion report.
+
+On Linux with Python 3, run `bin/smoothie-gate run --help` from this checkout to see the available profiles. See [installation](documentation/install.md) for the remote compiler and simulator dependencies.
 
 ## Status
 
-The V1 local gate has run with four builds and 26 simulator cases. V2 Prime support is experimental: four real firmware builds and size comparisons have run using an isolated compiler dispatcher, but the standard dispatcher remains unintegrated; the three previously pending V2 simulator references now have scripted independent timing reviews, but the full V2 gate has not been rerun since. An earlier GitHub workflow was tested with same-repository pull requests; the current workflows and real forks remain unverified. The workflows are not ready for untrusted contributions because build commands can tamper with job results. See [adoption](documentation/adoption.md) and [limits](documentation/limits.md).
+Local testing through ni-build covered four firmware builds per profile. V2 Prime matched all 30 motion references. The 26 V1 traces matched, but their human reviews remain open. A release check with an unreviewed reference reports incomplete coverage.
+
+Historical GitHub tests used same-repository contributions. Keep the current workflows off production repositories until independent fork tests establish isolation and publication on the correct revision. See [adoption](documentation/adoption.md) and [limits](documentation/limits.md).
 
 ## What the gate checks
 
 | Check | What it does | Fails the run? |
 | --- | --- | --- |
-| **Build** | Compile the PR with the standard ARM toolchain. | Yes, if it does not compile. |
+| **Build** | Compile both revisions in Release and Debug. | A candidate build failure counts against the change only when the base builds. |
 | **Size** | Build the PR and its base twice, optimized (default) and unoptimized (debugging). Report flash and RAM totals and the signed byte difference for both. Small growth is acceptable; the report shows the symbols that grew. | No. Informs. |
-| **AI review** | Send the diff and the touched files to a language model with two prompts: Smoothie's developer rules (no blocking waits, no heap allocation in interrupts, and so on) and general code problems (bugs, memory leaks, undefined behaviour, missed error paths). | Only on a clear rule violation. |
-| **Simulator** | Run the firmware through smoothie-sim with a set of G-code programs, check that it executes as expected and compare the generated steps with a stored reference. | Yes, on a step mismatch not marked as intended. |
+| **Code review** | Scan added lines against the firmware rules. Optional model review checks for defects such as leaks and missed error paths. | Only a confirmed deterministic violation blocks. |
+| **Simulator** | Compare both firmware revisions with the stored reference and each other. | A confirmed unexplained mismatch fails. A flaky result leaves the comparison incomplete. |
 
 ### Simulator coverage
 
@@ -26,11 +30,11 @@ The V1 reference set covers Cartesian, delta, CoreXY and SCARA machines and uses
 
 ### What it reuses
 
-smoothie-sim already builds the real Smoothieware core for the PC, checks planner blocks and step timing, finds blocking waits, compares RAM and flash, and has a manual GitHub Actions workflow with a PR comment option. smoothie-gate calls those pieces instead of reimplementing them. See the [smoothie-sim README](../smoothie-sim/README.md).
+smoothie-sim already builds the real Smoothieware core for the PC, checks planner blocks and step timing, finds blocking waits, compares RAM and flash, and has a manual GitHub Actions workflow with a PR comment option. smoothie-gate calls those pieces instead of reimplementing them. See the [smoothie-sim README](https://github.com/arthurwolf/smoothie-sim).
 
 ## How it reports
 
-One comment per PR, edited in place on every push, not a new comment each time. Each check gets a status line (pass, warn, fail), then details under a collapsed section. The full report is attached to the run as an artifact. The size table looks like this:
+The [local report](documentation/reading-the-report.md) shows the verdict and details for each stage. The GitHub reporter aims to update one comment per pull request and link the full artifact. Here is the layout of the optimized size table.
 
 | Build | Flash (bytes) | RAM (bytes) |
 | --- | --- | --- |
@@ -42,18 +46,18 @@ The same table is produced for the unoptimized build.
 
 ## Setup
 
-Local use: [install](documentation/install.md) and [local run](documentation/local-run.md). For the unfinished GitHub integration, see [adoption](documentation/adoption.md). It needs:
+For local use, follow [installation](documentation/install.md) and [local runs](documentation/local-run.md). For GitHub, review [the three workflows](documentation/workflow-templates.md) and [adoption](documentation/adoption.md).
 
 - Permission to comment on pull requests.
-- Access to an OpenAI-compatible AI endpoint. GitHub Models, the first plan, was retired on 2026-07-30; the default is the Kilo Gateway free tier (see [AI review](documentation/ai-review.md)).
+- Optional [model review](documentation/ai-review.md) tries Copilot first on GitHub. Kilo fallback requires public code and an authenticated paid proxy.
 - Separate untrusted build and trusted reporting jobs, with an execution boundary that prevents pull request code from tampering with the results. The current workflows need further security work and a real fork test.
 
 ## Limits
 
 - The AI review gives advice and makes mistakes. A clean review does not mean the code is correct, and a flagged line is a question for a human, not a verdict.
-- The simulator does not model SD, USB, network, spindle or panel hardware, and its step timing is approximate. See the [smoothie-sim limits](../smoothie-sim/documentation/limits.md).
+- The simulator does not model SD, USB, network, spindle or panel hardware, and its step timing is approximate. See the [smoothie-sim limits](documentation/limits.md).
 - Size numbers are only comparable when base and PR use the same toolchain version and build settings.
-- The diff and file contents are sent to a third-party model service. Do not run the gate on private code without checking where it goes.
+- Model review can send the diff and pull request text to a third party. Use `--no-model` for local checks without inference. See [privacy](documentation/ai-privacy.md).
 
 ## Project, help, and licence
 

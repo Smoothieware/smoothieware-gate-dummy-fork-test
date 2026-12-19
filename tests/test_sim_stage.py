@@ -1,4 +1,6 @@
 import json, os, sys, tempfile, unittest
+from pathlib import Path
+import re
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +28,35 @@ def result(steps=800, ticks=20000, entry=0.0, exit_speed=19.03):
 
 
 class StepTraceTests(unittest.TestCase):
+    def test_seeded_mutations_across_release_references(self):
+        cases = Path(ROOT) / "cases"
+        inventory = json.loads((cases / "inventory.json").read_text())
+        for generation in ("v2", "v1"):
+            directory = cases / "v2" if generation == "v2" else cases
+            for name in inventory[generation]:
+                reference = (directory / name / "expected.trace").read_text()
+                with self.subTest(generation=generation, case=name):
+                    self.assertEqual(step_trace.compare(reference, reference)["status"], "pass")
+                    if "\nB " not in reference:
+                        self.assertEqual((generation, name), ("v2", "arcs-radius-rejected"))
+                        changed = reference.replace("# final_steps 0", "# final_steps 1", 1)
+                        self.assertTrue(step_trace.compare(reference, changed)["exact"])
+                        continue
+                    # Modify only in-memory copies. Keep all other fields identical.
+                    def mutate(field, change):
+                        return re.sub(r"(?<= " + field + r"=)[^, \n]+",
+                                      lambda m: str(change(m[0])), reference, count=1)
+
+                    for changed in (mutate("counts", lambda n: int(n) + 1),
+                                    mutate("dir", lambda n: int(n) ^ 1),
+                                    re.sub(r"\nB [^\n]+", "", reference, count=1)):
+                        self.assertTrue(step_trace.compare(reference, changed)["exact"])
+                    close = mutate("ticks", lambda n: int(n) + 1)
+                    self.assertEqual(step_trace.compare(reference, close)["status"], "pass")
+                    for changed in (mutate("ticks", lambda n: int(n) * 2 + 10),
+                                    mutate("exit", lambda n: float(n) * 2 + 10)):
+                        self.assertTrue(step_trace.compare(reference, changed)["timing"])
+
     def test_identical_traces_pass(self):
         trace = step_trace.record(result())
         self.assertEqual(step_trace.compare(trace, trace)["status"], "pass")
@@ -52,6 +83,66 @@ class StepTraceTests(unittest.TestCase):
 
 
 class StageTests(unittest.TestCase):
+    def test_equal_bounded_planner_summaries_do_not_hide_late_differences(self):
+        base = {"blocks": [{"ticks": i} for i in range(10)]}
+        candidate = {"blocks": base["blocks"][:9] + [{"ticks": 42}]}
+        with mock.patch.object(sim_stage, "planner_advice", return_value="first eight warnings"):
+            self.assertEqual(sim_stage.compare_planner(None, base, base), ("", True))
+            warning, unchanged = sim_stage.compare_planner(None, candidate, base)
+            self.assertFalse(unchanged)
+            self.assertIn("block 9", warning)
+            self.assertIn("block 9", sim_stage.compare_planner(None, {"blocks": base["blocks"][:9]}, base)[0])
+
+    def test_record_stages_only_an_unapproved_proposal(self):
+        with tempfile.TemporaryDirectory() as root:
+            case = Path(root)/"cases"/"one"
+            case.mkdir(parents=True)
+            out = Path(root)/"out"
+            out.mkdir()
+            for filename in ("config.txt", "input.gcode", "meta.json"):
+                (case/filename).write_text("{}")
+            original = case/"expected.trace"
+            original.write_text("original")
+            data = Path(root)/"fixture.json"
+            data.write_text(json.dumps(result()))
+            args = ["--record", "--sim", fake_binary(), "--sim-dir", SIM_DIR,
+                    "--cases", str(case.parent), "--out", str(out)]
+            with self.assertRaises(SystemExit):
+                sim_stage.main(args)
+            args += ["--reason", "synthetic motion change", "--revision", "a"*40]
+            with self.assertRaises(SystemExit):
+                sim_stage.main(args + ["--inventory", "inventory.json"])
+            with mock.patch.object(sim_stage, "run_case", return_value=(str(data), None)):
+                self.assertEqual(sim_stage.main(args), 0)
+            self.assertEqual(original.read_text(), "original")
+            self.assertFalse((out/"sim.result.json").exists())
+            proposal = json.loads((out/"reference-proposal.json").read_text())
+            self.assertIsNone(proposal["approved_by"])
+            self.assertEqual(proposal["firmware_revision"], "a"*40)
+            self.assertEqual((out/"one.trace").read_text(), step_trace.record(result()))
+            with self.assertRaises(SystemExit):
+                sim_stage.main(args)
+
+    def test_release_inventory(self):
+        cases = os.path.join(ROOT, "cases")
+        inventory = os.path.join(cases, "inventory.json")
+        for generation, root, count in (("v1", cases, 26), ("v2", os.path.join(cases, "v2"), 30)):
+            names = sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)) and n != "v2")
+            self.assertEqual(len(names), count)
+            check = sim_stage.inventory_problems
+            self.assertEqual(check(inventory, generation, root, names), [])
+            self.assertTrue(check(inventory, generation, root, names[1:]))
+            self.assertTrue(check(inventory, generation, root, names + ["orphan"]))
+
+    def test_inventory_rejects_duplicate_and_missing_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "inventory.json")
+            for names in (["one", "one"], ["one"]):
+                with open(path, "w") as out:
+                    json.dump({"v1": names}, out)
+                errors = sim_stage.inventory_problems(path, "v1", root, ["one"])
+                self.assertEqual(len(errors), 1 if len(names) == 2 else 4)
+
     def test_covered_scenario_requires_reviewed_reference(self):
         root = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
         os.mkdir(os.path.join(root, "one"))
@@ -82,7 +173,13 @@ class StageTests(unittest.TestCase):
             "arc": {"status": "excluded", "reason": True, "review": 1}}}
         self.assertTrue(sim_stage.coverage_problems(inventory, []))
 
-    def run_stage(self, expected_text, coverage=False, meta=None, serial_out=None, simulator_data=None, reviewed=False):
+    def test_release_inventory_requires_review_even_for_matching_v1(self):
+        _, report = self.run_stage(step_trace.record(result()), release=True)
+        self.assertEqual(report["status"], "error")
+        self.assertIn("reference review is incomplete", report["details"])
+
+    def run_stage(self, expected_text, coverage=False, meta=None, serial_out=None, simulator_data=None, reviewed=False,
+                  release=False):
         root = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
         case = os.path.join(root, "cases", "one")
         os.makedirs(case)
@@ -104,6 +201,11 @@ class StageTests(unittest.TestCase):
             json.dump(data, open(path, "w"))
             return path, None
         argv = ["sim_stage.py", "--sim", fake_binary(), "--cases", os.path.join(root, "cases"), "--out", out, "--sim-dir", SIM_DIR]
+        if release:
+            inventory = os.path.join(root, "inventory.json")
+            with open(inventory, "w") as handle:
+                json.dump({"v1": ["one"]}, handle)
+            argv += ["--inventory", inventory]
         if coverage:
             inventory = os.path.join(root, "coverage.json")
             with open(inventory, "w") as handle:
@@ -263,7 +365,7 @@ class FlakyTests(unittest.TestCase):
 
     def test_one_off_wrong_run_is_flaky_not_a_failure(self):
         code, data = self.run_stage([result(steps=801), result()])
-        self.assertEqual((code, data["status"]), (0, "warn"))
+        self.assertEqual((code, data["status"]), (1, "error"))
         self.assertIn("second run", data["summary"])
 
     def test_two_different_wrong_runs_are_an_error_of_the_check(self):
@@ -279,7 +381,7 @@ class FlakyTests(unittest.TestCase):
         first, second = result(), result()
         first["serial_out"], second["serial_out"] = "ok", "Homing cycle failed"
         _, data = self.run_stage([first, second], {"expected_serial_contains": ["Homing cycle failed"]})
-        self.assertEqual(data["status"], "warn")
+        self.assertEqual(data["status"], "error")
 
     def test_missing_simulator_binary_is_a_clear_error(self):
         out = tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))
@@ -371,7 +473,7 @@ class CrashTests(unittest.TestCase):
         self.assertEqual(problem[0], "crash")
         self.assertIn("SIGSEGV", problem[1])
 
-    def test_one_off_crash_then_success_passes(self):
+    def test_one_off_crash_then_success_is_inconclusive(self):
         root, case = self.make_case()
         replies = [mock.Mock(returncode=-11, stderr=""), mock.Mock(returncode=0, stderr="")]
         def run(command, **kwargs):
@@ -382,7 +484,17 @@ class CrashTests(unittest.TestCase):
             return reply
         with mock.patch.object(sim_stage.subprocess, "run", side_effect=run):
             path, problem = sim_stage.run_case("sim", case, root, 5)
-        self.assertIsNone(problem)
+        self.assertIsNone(path)
+        self.assertEqual(problem[0], "error")
+        self.assertIn("retry succeeded", problem[1])
+
+    def test_different_signals_cannot_confirm_a_crash(self):
+        root, case = self.make_case()
+        replies = [mock.Mock(returncode=-11, stderr=""), mock.Mock(returncode=-6, stderr="")]
+        with mock.patch.object(sim_stage.subprocess, "run", side_effect=replies):
+            path, problem = sim_stage.run_case("sim", case, root, 5)
+        self.assertIsNone(path)
+        self.assertEqual(problem[0], "error")
 
     def test_success_without_a_new_result_cannot_reuse_a_crashed_attempt(self):
         root, case = self.make_case()
@@ -487,8 +599,9 @@ class IsolatedReplayTests(unittest.TestCase):
             with open(os.path.join(case,'meta.json'),'w') as f:json.dump({},f)
             with mock.patch('sandbox_replay.run',side_effect=[ProcessOutput(-9,b'partial',b'',False,'timeout'),ProcessOutput(0,b'{}',b'',False,None)]) as replay:
                 path,problem=sim_stage.run_case('sim',case,root,5,runtime=runtime)
-            self.assertIsNone(problem)
-            self.assertTrue(os.path.isfile(path))
+            self.assertIsNone(path)
+            self.assertEqual(problem[0], 'error')
+            self.assertIn('retry succeeded', problem[1])
             self.assertEqual(len(replay.call_args_list),2)
             self.assertTrue(all(call.kwargs['runtime'] is runtime for call in replay.call_args_list))
 

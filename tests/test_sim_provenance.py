@@ -99,7 +99,7 @@ class SimulatorProvenanceTests(unittest.TestCase):
 
     def test_untracked_source_is_included_but_runtime_state_is_not(self):
         response = mock.Mock(returncode=0, stderr="", stdout="checkers/a.py\0tests/new.py\0.ilium/lock\0sim-result.json\0")
-        with mock.patch.object(gate, "run", return_value=response):
+        with mock.patch.object(gate, "run", side_effect=[response, mock.Mock(returncode=0, stdout="")]):
             self.assertEqual(gate.tracked_simulator_files("/sim"), ["checkers/a.py", "tests/new.py"])
 
     def test_snapshot_rejects_escaping_paths(self):
@@ -110,3 +110,25 @@ class SimulatorProvenanceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RustCheckerSnapshotTests(unittest.TestCase):
+    def test_checker_binary_is_required_frozen_and_hashed(self):
+        from ci_inputs import tree_digest
+        with tempfile.TemporaryDirectory() as root:
+            source = Path(root) / 'source'
+            (source / 'checkers').mkdir(parents=True)
+            (source / 'checkers/rust_exec.py').write_text('# synthetic launcher')
+            binary = Path(root) / 'checker'
+            binary.write_bytes(b'first')
+            binary.chmod(0o755)
+            with mock.patch.object(gate, 'tracked_simulator_files', return_value=['checkers/rust_exec.py']), \
+                    mock.patch.dict(os.environ, SMOOTHIE_SIM_CHECKS=''):
+                with self.assertRaisesRegex(ValueError, 'SMOOTHIE_SIM_CHECKS'):
+                    gate.snapshot_simulator(source, Path(root) / 'missing')
+                os.environ['SMOOTHIE_SIM_CHECKS'] = str(binary)
+                frozen = Path(root) / 'frozen'
+                digest = gate.snapshot_simulator(source, frozen)
+                binary.write_bytes(b'second')
+                self.assertEqual(tree_digest(frozen), digest)
+                self.assertEqual((frozen / 'checkers/smoothie-sim-checks').read_bytes(), b'first')
+                self.assertNotEqual(gate.snapshot_simulator(source, Path(root) / 'next'), digest)

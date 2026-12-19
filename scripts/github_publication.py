@@ -102,5 +102,5 @@ def plan(policy, binding, manifest, records, comments, bot, guidance=None, chart
                      'conclusion':conclusion, 'details_url':run_url,
                      'external_id':f"smoothie-gate:{workflow['pr']}:{workflow['run_id']}:{workflow['attempt']}",
                      'output':{'title':'Smoothie gate: ' + status,
-                               'summary':'Complete report: ' + run_url}},
+                               'summary':f"Base: {workflow['base_branch']}@{binding['base']}\n\nComplete report: {run_url}"}},
             'status':status}

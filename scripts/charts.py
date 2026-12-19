@@ -54,8 +54,11 @@ def parse_chart(raw):
     if not rows or any(not isinstance(name, str) or name not in capacities or not is_count(ref) or not is_count(cand)
                        for name, ref, cand in rows):
         return None
-    if ([r[0] for r in usage_rows] != [r[0] for r in rows] or
+    if (len({r[0] for r in rows}) != len(rows) or
+            [r[0] for r in usage_rows] != [r[0] for r in rows] or
             any(not is_count(ref) or not is_count(cand) for _, ref, cand in usage_rows)):
+        return None
+    if any(extent[1] < used[1] or extent[2] < used[2] for used, extent in zip(rows, usage_rows)):
         return None
     symbols = [(name, delta) for name, delta in symbols if isinstance(delta, int) and not isinstance(delta, bool) and delta > 0]
     return label, rows, symbols[:MAX_SYMBOLS], usage_rows

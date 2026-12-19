@@ -77,11 +77,15 @@ def validate_firmware_tree(tree, profile):
 
 
 def tracked_simulator_files(source):
-    done = run(["git", "-C", source, "ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+    done = run(["git", "-C", source, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude)rust/target/**"])
     if done.returncode:
         raise ValueError("simulator must be a Git checkout: " + done.stderr.strip())
+    removed = run(["git", "-C", source, "ls-files", "--deleted", "-z"])
+    if removed.returncode:
+        raise ValueError("cannot identify removed simulator inputs")
+    deleted = set(removed.stdout.split("\0"))
     excluded_roots = {".codex", ".ilium", ".wrangler", "sim-result.json"}
-    return sorted(name for name in done.stdout.split("\0") if name and name.split("/", 1)[0] not in excluded_roots)
+    return sorted(name for name in done.stdout.split("\0") if name and name not in deleted and name.split("/", 1)[0] not in excluded_roots)
 
 
 def snapshot_simulator(source, destination):
@@ -89,6 +93,12 @@ def snapshot_simulator(source, destination):
     names = sorted(tracked_simulator_files(source))
     if not names:
         raise ValueError("simulator has no tracked files")
+    if "checkers/rust_exec.py" in names:
+        binary = os.environ.get("SMOOTHIE_SIM_CHECKS")
+        if not binary or not os.path.isabs(binary) or not os.access(binary, os.X_OK):
+            raise ValueError("set SMOOTHIE_SIM_CHECKS to the absolute path of the matching release binary")
+        return snapshot_files(source, destination, names,
+                              additional={"checkers/smoothie-sim-checks": binary})
     return snapshot_files(source, destination, names)
 
 
@@ -109,13 +119,18 @@ def snapshot_simulator_dependencies(source, frozen_simulator, destination_parent
                 'include/smoothie/v2/v2_step_timer.h', 'include/smoothie/v2/v2_scheduler.h',
                 'src/v2/v2_step_timer.cpp', 'src/v2/v2_scheduler.cpp', 'src/v2/tmr_setup.cpp',
                 'tools/stage_v2.py', 'tools/stage_v2_patch.py'}
+    qualified = (Path(frozen_simulator) / 'qualification-sources.json').is_file()
     names = set()
+    if qualified:
+        required.update(('LICENSE', 'NOTICE.md'))
+        names.update(name for name in ('LICENSE', 'NOTICE.md') if (Path(library) / name).is_file())
     for directory, suffix in (('include', '.h'), ('src', '.cpp'), ('tools', '.py')):
         for root, dirs, files in os.walk(os.path.join(library, directory), followlinks=False):
+            dirs[:] = [name for name in dirs if name != "__pycache__"]
             if any(os.path.islink(os.path.join(root, name)) for name in dirs):
                 raise ValueError('shared simulator library directories cannot be symlinks')
             names.update(os.path.relpath(os.path.join(root, name), library)
-                         for name in files if name.endswith(suffix))
+                         for name in files if qualified or name.endswith(suffix))
     missing = required - names
     if missing:
         raise ValueError('missing canonical lib-smoothie dependency: ' + ', '.join(sorted(missing)))
@@ -213,7 +228,14 @@ def replay_simulator(simulators, cases, cases_copy, sim_dir, work, sim_out, prof
     shutil.copytree(HERE, os.path.join(root, "scripts"), ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copytree(os.path.join(sim_dir, "checkers"), os.path.join(root, "sim", "checkers"),
                     ignore=shutil.ignore_patterns("__pycache__"))
+    if (Path(sim_dir) / "checkers/rust_exec.py").is_file():
+        tools = Path(root) / "sim/tools"
+        tools.mkdir()
+        shutil.copy2(Path(sim_dir) / "tools/rust_call.py", tools)
     shutil.copytree(cases, os.path.join(root, "cases"))
+    inventory = Path(cases_copy) / "inventory.json"
+    if inventory.is_file():  # sim_stage reports a missing inventory as incomplete.
+        shutil.copy2(inventory, root)
     if profile.generation == 2:
         shutil.copytree(cases_copy, os.path.join(root, "inventory"))
     for label in ("pr", "base", "pr-five", "base-five"):
@@ -221,7 +243,8 @@ def replay_simulator(simulators, cases, cases_copy, sim_dir, work, sim_out, prof
             target = os.path.join(root, "sim-" + label)
             shutil.copy2(simulators[label], target)
             os.chmod(target, 0o755)
-    args = ["--sandbox", "--sim", "sim-pr", "--cases", "cases", "--out", "output", "--sim-dir", "sim", "--require-base-sim"]
+    args = ["--sandbox", "--sim", "sim-pr", "--cases", "cases", "--out", "output", "--sim-dir", "sim", "--require-base-sim",
+            "--inventory", "inventory.json"]
     if profile.generation == 2:
         args += ["--coverage-manifest", "inventory/v2/coverage.json", "--coverage-baseline", "inventory"]
     if simulators["base"]:

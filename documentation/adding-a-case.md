@@ -1,6 +1,6 @@
 # Adding a simulator case
 
-A case is a folder `cases/<name>/` with:
+Add the case name once to the matching list in [the release inventory](../cases/inventory.json). For V2 also review [the scenario mapping](../cases/v2/coverage.json). Full runs check for missing and unlisted cases. Put these files under `cases/<name>/` for V1 or `cases/v2/<name>/` for V2.
 
 - `config.txt`: the machine configuration.
 - `input.gcode`: the program.
@@ -12,7 +12,7 @@ When a simulator result must include a firmware message, add an optional
 string must appear in the simulator's `serial_out`. To reject messages such as
 an unexpected firmware error, add a `forbidden_serial_contains` array. A missing
 output field is an incomplete check; a message mismatch is retried just like a step mismatch.
-V2 cases remain incomplete until their references are reviewed.
+Both profiles require reviewed references for release runs.
 
 For a V2 case that needs two extruders, set `simulator_variant` to
 `five-actuators`. The local gate and experimental workflow build a separate
@@ -29,8 +29,10 @@ optional when recording a new candidate with a single simulator.
 
 Record it from a firmware build you trust (a simulator binary built from the base branch):
 
+Use an existing empty output folder outside the case tree. Set `CASE` to the case name, `REVISION` to the full firmware commit and `REASON` to the intended change. The recorder leaves the original intact. Review the proposed `<case>.trace` and its digest in `reference-proposal.json` before copying a trace to `expected.trace`. A proposal cannot count as a gate result.
+
 ```
-python3 scripts/sim_stage.py --sim BUILD/smoothie-sim --cases cases --out OUT --only <name> --record
+python3 scripts/sim_stage.py --sim BUILD/smoothie-sim --cases cases --out OUT --only "$CASE" --record --reason "$REASON" --revision "$REVISION"
 ```
 
-Read the trace and check it makes sense: it is the current behaviour, not proof of correctness. Then set `approved_by` and commit. Cases should stay varied (machine kind and use) and run in seconds.
+Read the trace and check it makes sense: it is the current behaviour, not proof of correctness. Record the method, firmware, simulator and rationale in `review`. Set `reference_status` to `reviewed` and name the actual reviewer in `approved_by` only after review. V1 requires human review. See [updating a reference](updating-a-reference.md). Cases should stay varied (machine kind and use) and run in seconds.

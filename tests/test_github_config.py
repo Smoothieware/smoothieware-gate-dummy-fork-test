@@ -50,3 +50,31 @@ class GithubConfigTests(unittest.TestCase):
         done = subprocess.run([sys.executable, '-B', '-I', str(entry), '--help'], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('--gate-ref', done.stdout)
+
+    def test_checker_pin_precedes_execution(self):
+        import hashlib
+        from unittest.mock import patch
+        import github_checker
+        payload = b'synthetic checker fixture'
+        digest = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as directory, patch.object(github_checker.subprocess, 'run') as fetch:
+            sim = Path(directory)
+            output = sim/'download'
+            policy = {'pins': {'checker_sha256': digest}}
+            self.assertIsNone(github_checker.install(sim, {'pins': {}}, output))
+            with self.assertRaises(ValueError):
+                github_checker.install(sim, policy, output)
+            (sim/'checkers').mkdir()
+            (sim/'checkers/rust_exec.py').touch()
+            for bad in (None, '../bad', 'A'*64):
+                with self.assertRaises(ValueError):
+                    github_checker.install(sim, {'pins': {'checker_sha256': bad}}, output)
+            fetch.assert_not_called()
+            with self.assertRaises(ValueError):
+                github_checker.install(sim, policy, sim/'invalid')
+            self.assertFalse((sim/'invalid').stat().st_mode & 0o111)
+            fetch.side_effect = lambda cmd, stdout, check: stdout.write(payload)
+            self.assertEqual(github_checker.install(sim, policy, output), digest)
+            self.assertEqual(output.stat().st_mode & 0o777, 0o555)
+            with self.assertRaises(FileExistsError):
+                github_checker.install(sim, policy, output)

@@ -17,7 +17,12 @@ import sandbox_process
 RESULT_BYTES = 4 * 1024**2
 MAX_COUNT = 2**48
 SCRIPT = '''set -eu
-/usr/bin/python3 -B -I /source/size_check.py --ref-elf /source/base.elf --cand-elf /source/head.elf --tool-prefix "$1" --architecture "$2" --out /output/size.json >&2
+if [ -x /source/smoothie-sim-checks ]; then
+    set -- /source/smoothie-sim-checks size_check --tool-prefix "$1" --architecture "$2"
+else
+    set -- /usr/bin/python3 -B -I /source/size_check.py --tool-prefix "$1" --architecture "$2"
+fi
+"$@" --ref-elf /source/base.elf --cand-elf /source/head.elf --out /output/size.json >&2
 exec /usr/bin/cat /output/size.json
 '''
 
@@ -128,6 +133,9 @@ def compare(sim_dir, base_elf, head_elf, scratch_parent, *, architecture, compil
         source = Path(temporary)
         try:
             sandbox_inputs.copy_input(Path(sim_dir) / 'checkers/size_check.py', source / 'size_check.py', 256 * 1024, 0o400, minimum=1)
+            binary = Path(sim_dir) / 'checkers/smoothie-sim-checks'
+            if binary.exists():
+                sandbox_inputs.copy_input(binary, source / binary.name, 32 * 1024**2, 0o500, minimum=1)
             sandbox_inputs.copy_input(base_elf, source / 'base.elf', 48 * 1024**2, 0o400, minimum=1)
             sandbox_inputs.copy_input(head_elf, source / 'head.elf', 48 * 1024**2, 0o400, minimum=1)
         except OSError as error:

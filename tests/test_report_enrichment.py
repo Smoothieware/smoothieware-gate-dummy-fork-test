@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -18,7 +19,10 @@ class EnrichmentTests(unittest.TestCase):
         (self.root / 'review').mkdir(parents=True)
         self.record = self.root / 'review/ai-review.result.json'
         self.record.write_text(json.dumps(make_result('ai-review', 'fail', 'AI review', 'pattern scan')))
-        self.binding = {'workflow': {'pr': 3, 'run_id': 9}}
+        self.binding = {'workflow': {'pr': 3, 'run_id': 9, 'attempt': 2}, 'base': '1'*40, 'head': '2'*40}
+        public = mock.patch.dict('os.environ', {'AI_PUBLIC_SOURCE': '1'})
+        public.start()
+        self.addCleanup(public.stop)
         self.uploads = []
 
     def github(self, arguments, payload=None):
@@ -33,9 +37,37 @@ class EnrichmentTests(unittest.TestCase):
     def test_model_failure_keeps_pattern_scan_record(self):
         def broken(name, arguments, timeout):
             raise ValueError('down')
-        before = self.record.read_text()
         self.assertEqual(self.enrich(broken), (None, {}, ''))
-        self.assertEqual(self.record.read_text(), before)
+        record = json.loads(self.record.read_text())
+        self.assertEqual(record['status'], 'fail')
+        self.assertIn('pattern scan', record['summary'])
+        self.assertIn('AI review unavailable', record['summary'])
+
+    def test_private_source_never_reaches_hosted_model_or_diff_fetch(self):
+        calls = []
+        with mock.patch.dict('os.environ', {'AI_PUBLIC_SOURCE': '0'}):
+            self.github = mock.Mock(side_effect=AssertionError('unexpected fetch'))
+            self.enrich(lambda name, *args: calls.append(name))
+        self.assertEqual(calls, ['charts.py'])
+
+    def test_optional_review_cannot_create_a_failure(self):
+        checked = make_result('ai-review', 'pass', 'AI review', 'scan')
+        rerun = make_result('ai-review', 'fail', 'AI review', 'unconfirmed')
+        self.assertEqual(report_enrichment.never_lower(checked, rerun)['status'], 'warn')
+
+    def test_chart_conflict_requires_identical_contents(self):
+        def chart(name, arguments, timeout):
+            out = Path(arguments[arguments.index('--out') + 1])
+            out.mkdir()
+            (out / 'size.svg').write_bytes(b'abc')
+            (out / 'charts.json').write_text(json.dumps({'size': {'file': 'size.svg'}}))
+        for content, accepted in [('YWJj', True), ('eHl6', False)]:
+            api = mock.Mock(side_effect=[ValueError('uncertain'), json.dumps(
+                {'encoding': 'base64', 'content': content})])
+            enricher = report_enrichment.Enricher('o/r', '.', run_script=chart, github=api)
+            charts, _ = enricher._charts(self.root, self.root / content, 'fixture')
+            self.assertEqual(bool(charts), accepted)
+            self.assertEqual(api.call_count, 2)
 
     def test_second_review_cannot_clear_a_blocking_finding(self):
         for status in ('pass', 'skipped', 'warn'):
@@ -58,9 +90,9 @@ class EnrichmentTests(unittest.TestCase):
         guidance, charts, base = self.enrich(script)
         self.assertEqual(guidance['stage'], 'guidance')
         self.assertIn('size-release', charts)
-        self.assertEqual(base, 'https://github.com/o/r/raw/gate-images/pr-3/run-9')
+        self.assertEqual(base, 'https://github.com/o/r/raw/gate-images/pr-3/run-9/attempt-2')
         self.assertEqual(json.loads(self.record.read_text())['summary'], 'pattern scan; second review: found')
-        self.assertIn('repos/o/r/contents/pr-3/run-9/size.svg', self.uploads[0])
+        self.assertIn('repos/o/r/contents/pr-3/run-9/attempt-2/size.svg', self.uploads[0])
 
 
 class DuplicateTests(unittest.TestCase):

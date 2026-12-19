@@ -14,6 +14,7 @@ import revision_metadata
 import github_worker
 import ai_review
 from test_github_worker import metadata
+from test_dispatch_identity import bind_run
 
 class CiSourcesTests(unittest.TestCase):
     def module(self):
@@ -77,6 +78,7 @@ class CiSourcesTests(unittest.TestCase):
             root = Path(temporary); repo, base, head = self.repository(root)
             policy, run, pr, _, calls, api = metadata()
             pr['base']['sha'] = base; pr['head']['sha'] = head
+            bind_run(run, pr)
             execution = github_worker.prepare(policy, 101, 2, api)
             paths = module.prepare(policy, execution, api, repo, repo, root/'prepared')
             self.assertEqual((paths['base']/'Firmware/source.cpp').read_text(), 'committed base')
@@ -109,6 +111,7 @@ class CiSourcesTests(unittest.TestCase):
                 head = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD']).decode().strip()
                 policy, run, pr, _, calls, api = metadata('v1-lpc1768')
                 pr['base']['sha'] = base; pr['head']['sha'] = head
+                bind_run(run, pr)
                 execution = github_worker.prepare(policy, 101, 2, api)
                 paths = module.prepare(policy, execution, api, repo, repo, root/'prepared')
                 sim = Path(__file__).resolve().parents[2]/'smoothie-sim'
@@ -129,6 +132,7 @@ class CiSourcesTests(unittest.TestCase):
             head = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD']).decode().strip()
             policy, run, pr, _, calls, api = metadata('v1-lpc1768')
             pr['base']['sha'] = base; pr['head']['sha'] = head
+            bind_run(run, pr)
             paths = module.prepare(policy, github_worker.prepare(policy, 101, 2, api), api, repo, repo, root/'prepared')
             review = root/'review'; review.mkdir()
             sim = Path(__file__).resolve().parents[2]/'smoothie-sim'

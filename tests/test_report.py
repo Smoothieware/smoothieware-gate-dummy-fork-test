@@ -18,6 +18,22 @@ def write(folder, name, **fields):
 
 
 class ReportTest(unittest.TestCase):
+    def test_duplicate_keys_and_nonfinite_metrics_cannot_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write(tmp, "bad.result.json", metrics={"used": float("inf")})
+            with open(os.path.join(tmp, "other.result.json"), "w") as out:
+                out.write('{"stage":"sim","status":"fail","status":"pass","title":"x",'
+                          '"summary":"x","details":"","metrics":{}}')
+            results, problems = report.load_results(tmp)
+            self.assertFalse(results)
+            self.assertEqual(len(problems), 3)  # two records and the missing manifest
+
+    def test_titles_and_summary_cannot_notify_users(self):
+        row = dict(stage="sim", status="warn", title="@someone", summary="@another", details="See case")
+        rendered = report.render_comment([row], [], "")
+        self.assertNotIn("@someone", rendered)
+        self.assertNotIn("@another", rendered)
+
     def test_provenance_is_visible_in_the_report(self):
         manifest = {"profile": "v2-prime", "board": "Prime", "toolchain": "gcc10", "firmware_repository": "Smoothieware/SmoothieV2",
                     "toolchain_version": "GNU Arm Embedded Toolchain 10.3-2021.10, 10.3.1 20210824",
@@ -28,6 +44,15 @@ class ReportTest(unittest.TestCase):
         text = report.render_comment([], [], "", manifest=manifest)
         for field in ("v2-prime", "Prime", "gcc10", "a" * 40, "b" * 40, "d" * 64, "1" * 64):
             self.assertIn(field, text)
+
+    def test_compiler_failure_requires_working_comparison_build(self):
+        for config in ("release", "debug"):
+            candidate = {"stage": "build-pr-" + config, "status": "fail"}
+            self.assertEqual(report.overall_status([candidate], []), "error")
+            for base in ("pass", "fail", "error", "skipped"):
+                records = [candidate, {"stage": "build-base-" + config, "status": base}]
+                self.assertEqual(report.overall_status(records, []), "fail" if base == "pass" else "error")
+                self.assertEqual(report.overall_status(records, ["unverified inputs"]), "error")
 
     def test_empty_report_is_incomplete(self):
         self.assertEqual(report.overall_status([], []), "error")
@@ -51,7 +76,8 @@ class ReportTest(unittest.TestCase):
             results, problems = report.load_results(tmp)
             text = report.render_comment(results, problems, "https://example.invalid/run")
         self.assertTrue(text.startswith(report.MARKER))
-        self.assertIn("❌ fail", text.splitlines()[1])
+        self.assertIn("error", text.splitlines()[1])
+        self.assertIn("manifest.json", text)
         self.assertIn("<details open>", text)
 
     def test_invalid_file_is_reported_not_skipped(self):
@@ -60,7 +86,7 @@ class ReportTest(unittest.TestCase):
                 handle.write('{"stage": "x"}')
             results, problems = report.load_results(tmp)
             text = report.render_comment(results, problems, "")
-        self.assertEqual(len(problems), 1)
+        self.assertEqual(len(problems), 2)
         self.assertIn("error", text)
 
     def test_manifest_missing_required_stage_is_reported(self):
@@ -88,13 +114,21 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("@outside", text)  # a mention inside a closed fence cannot ping, one outside is defused
         self.assertIn("</details>", text.split("```")[-1])
 
-    def test_cli_exit_code_and_files(self):
+    def test_bad_chart_metadata_and_long_summary_keep_run_link(self):
+        for charts in ([], {"one": 1}, {"one": {"file": "../one.svg", "alt": "bad"}}):
+            self.assertEqual(report.place_charts("<!--chart:one-->", charts, "https://example.org"), "")
+        row = dict(stage="sim", status="error", title="Replay", summary="a" * 100000, details="")
+        text = report.render_comment([row], [], "https://example.org/run")
+        self.assertLessEqual(len(text.encode()), report.MAX_COMMENT)
+        self.assertIn("https://example.org/run", text)
+
+    def test_cli_missing_manifest_is_incomplete_and_writes_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             write(tmp, "a.result.json", status="skipped", stage="ai-review", title="AI review")
             out = os.path.join(tmp, "out")
             done = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "report.py"), "--results", tmp,
                                    "--out", out], capture_output=True, text=True)
-            self.assertEqual(done.returncode, 0)
+            self.assertEqual(done.returncode, 2)
             for name in ("comment.md", "summary.md", "report.html"):
                 self.assertTrue(os.path.isfile(os.path.join(out, name)))
 

@@ -17,7 +17,7 @@ def request(policy, repository, workflow, pr):
     dispatch_identity.validate_pr(pr, number, policy)
     return {'route': 'repos/' + policy['repository'] + '/actions/workflows/' +
             str(policy['workflow_id']) + '/dispatches',
-            'body': {'ref': policy['default_branch'], 'inputs': {'pr_number': str(number)}}}
+            'body': {'ref': policy['default_branch'], 'inputs': {'pr_number': str(number), 'comparison': dispatch_identity.comparison_digest(pr)}}}
 
 
 def receipt(policy, pr_number, response):
@@ -69,7 +69,8 @@ def dispatch_once(policy, repository, workflow, pr, output):
                    '-H', 'Accept: application/vnd.github+json',
                    '-H', 'X-GitHub-Api-Version: 2026-03-10', prepared['route'],
                    '-f', 'ref=' + prepared['body']['ref'],
-                   '-f', 'inputs[pr_number]=' + prepared['body']['inputs']['pr_number']]
+                   '-f', 'inputs[pr_number]=' + prepared['body']['inputs']['pr_number'],
+                   '-f', 'inputs[comparison]=' + prepared['body']['inputs']['comparison']]
         try:
             captured = sandbox_process.run(command, max_stdout_bytes=65536,
                                            max_stderr_bytes=8192, timeout_seconds=30)

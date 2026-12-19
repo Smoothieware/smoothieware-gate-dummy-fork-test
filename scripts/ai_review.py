@@ -9,11 +9,12 @@ anything. Only a blocking call found by the pattern scan of prompts/rules.json (
 stage; every model finding is at most a warning. A model that cannot be reached gives status "skipped".
 
 Providers: GitHub Copilot CLI first when AI_COPILOT=1 and COPILOT_GITHUB_TOKEN is set; otherwise, or when it fails, an
-OpenAI-compatible chat completions endpoint. Default is the Kilo Gateway free router, called directly, no key.
+OpenAI-compatible chat completions endpoint. Default is the Kilo Gateway free router, through an explicitly configured paid proxy.
   AI_BASE_URL   endpoint prefix (default https://api.kilo.ai/api/gateway); AI_MODELS  comma list, tried in order
   AI_API_KEY    bearer token if the endpoint needs one. Kilo also requires AI_PUBLIC_SOURCE=1.
 """
 import argparse
+import base64
 import importlib.util
 import json
 import os
@@ -166,6 +167,40 @@ def load_generation_rules(sim_dir, generation):
     return rules
 
 
+_LEXEME = re.compile(r'''//|/\*|R"([^\s()\\]{0,16})\(|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''', re.X)
+
+
+def added_code(lines):
+    """Track comments and raw strings across contiguous new-side diff lines."""
+    closing = None
+    for kind, number, text in lines:
+        if kind == "-":
+            continue
+        parts = []
+        pos = 0
+        while pos < len(text):
+            if closing:
+                end = text.find(closing, pos)
+                if end < 0:
+                    break
+                pos = end + len(closing)
+                closing = None
+            token = _LEXEME.search(text, pos)
+            if not token:
+                parts.append(text[pos:])
+                break
+            parts.append(text[pos:token.start()])
+            if token[0] == "//":
+                break
+            if token[0] == "/*":
+                closing = "*/"
+            elif token[1] is not None:
+                closing = ")" + token[1] + '"'
+            pos = token.end()
+        if kind == "+":
+            yield number, text, " ".join(parts)
+
+
 def scan_added(files, rules, rule_for, generation=1):
     """Blocking calls on added lines. Same table and rule text as smoothie-sim's modules checker; a diff has no
     function context, so a wait in start-up code also fails here (the maintainer: wait is not allowed anywhere)."""
@@ -177,17 +212,20 @@ def scan_added(files, rules, rule_for, generation=1):
         if not path.endswith(CODE_SUFFIXES) or any(path.startswith(prefix) for prefix in rules["allow"]):
             continue
         for hunk in hunks:
-            for kind, line_no, text in hunk["lines"]:
-                if kind != "+":
-                    continue
-                code = re.sub(r"//.*", "", text)
+            for line_no, text, code in added_code(hunk["lines"]):
                 found = [(name, None) for name, rx in patterns.items()
-                         if rx.search(code) and not re.match(r"\s*(void|int|bool)\s", code)]
-                if busy.search(code):
+                         if rx.search(code) and not re.match(
+                             r"\s*(?:(?:void|int|bool)\s+|#\s*define\s+)" + re.escape(name) + r"\s*\(", code)]
+                # The shared pattern identifies a clock read. Only an empty
+                # loop proves spinning from a single changed line (V1 PR 955).
+                timer_loop = re.search(r"\bwhile\s*\([^;{}]*\bus_ticker_read\s*\(\s*\)[^;{}]*\)", code)
+                if timer_loop and busy.search(timer_loop[0]):
                     found.append(("us_ticker_read", "possible busy-wait on the microsecond timer"))
                 for name, why in found:
                     if name == "us_ticker_read":
-                        status, reason = "forbidden", why
+                        empty = re.fullmatch(r"\s*(?:;|\{\s*\})\s*", code[timer_loop.end():])
+                        status = "forbidden" if empty else "ask-maintainer"
+                        reason = "empty loop on the microsecond timer" if empty else why
                     else:
                         status, reason = rule_for(rules, name, code)
                     rule = "busy-loop" if name == "us_ticker_read" else ("safe-delay" if status == "ask-maintainer" else "blocking-wait")
@@ -211,6 +249,27 @@ def require_public_source(base_url):
         raise urllib.error.URLError("Kilo requires an explicit public source attestation")
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.URLError("model endpoint redirect refused")
+
+
+def model_transport(request):
+    """Use a fixed HTTPS tunnel for Kilo, independent of ambient proxy bypass rules."""
+    require_public_source(request.full_url)
+    if (urllib.parse.urlsplit(request.full_url).hostname or "").lower().rstrip(".") == "api.kilo.ai":
+        proxy = urllib.parse.urlsplit(os.environ.get("AI_PAID_PROXY_URL", ""))
+        if (proxy.scheme != "http" or not proxy.hostname or not proxy.port or
+                not proxy.username or not proxy.password or proxy.path not in ("", "/") or
+                proxy.query or proxy.fragment):
+            raise urllib.error.URLError("Kilo requires an authenticated paid proxy")
+        credentials = urllib.parse.unquote(proxy.username) + ":" + urllib.parse.unquote(proxy.password)
+        request.set_proxy(f"{proxy.hostname}:{proxy.port}", "http")
+        request.add_unredirected_header("Proxy-Authorization",
+                                        "Basic " + base64.b64encode(credentials.encode()).decode())
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
 class ModelClient:
     def __init__(self, base_url, models, api_key, max_tokens, timeout, attempts, sleep=time.sleep):
         self.base_url, self.models, self.api_key = base_url.rstrip("/"), models, api_key
@@ -224,9 +283,11 @@ class ModelClient:
         if self.api_key:
             headers["Authorization"] = "Bearer " + self.api_key
         request = urllib.request.Request(self.base_url + "/chat/completions", data=body, headers=headers)
-        require_public_source(self.base_url)
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
-            return json.load(response)
+        with model_transport(request).open(request, timeout=self.timeout) as response:
+            payload = response.read(8 * 1024**2 + 1)
+            if len(payload) > 8 * 1024**2:
+                raise ValueError("model reply too large")
+            return json.loads(payload)
 
     def complete(self, messages):
         """Return (text, model) or (None, error text). Tries each model in order, retrying transient failures."""
@@ -253,9 +314,13 @@ class ModelClient:
                 started = time.time()
                 try:
                     reply = self._post(model, messages, max_tokens)
+                    if not isinstance(reply, dict):
+                        raise ValueError("invalid model reply")
                     error = reply.get("error")
                     choice = (reply.get("choices") or [{}])[0]
                     text = (choice.get("message") or {}).get("content")
+                    if not isinstance(text, str) or not text.strip():
+                        text = None
                     usage = reply.get("usage") or {}
                     self.calls.append({"model": model, "attempt": attempt, "seconds": round(time.time() - started, 1),
                                        "ok": bool(text) and not error, "finish": choice.get("finish_reason"),
@@ -268,17 +333,13 @@ class ModelClient:
                     else:
                         last_error = f"{model}: empty answer (finish {choice.get('finish_reason')})"
                 except urllib.error.HTTPError as exc:
-                    detail = exc.read()[:300].decode(errors="replace")
-                    last_error = f"{model}: HTTP {exc.code} {detail}"
+                    last_error = f"{model}: HTTP {exc.code}"
                     self.calls.append({"model": model, "attempt": attempt, "ok": False, "http": exc.code,
                                        "seconds": round(time.time() - started, 1)})
-                    if exc.code == 400 and "max" in detail.lower() and max_tokens > 8192:
-                        max_tokens //= 2
-                        continue
-                    if exc.code in (401, 403, 404):
+                    if exc.code in (400, 401, 403, 404):
                         break  # this model is not usable with these credentials: next model
-                except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-                    last_error = f"{model}: {type(exc).__name__} {str(exc)[:200]}"
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError, AttributeError, TypeError, KeyError, RecursionError) as exc:
+                    last_error = f"{model}: {type(exc).__name__}"
                     self.calls.append({"model": model, "attempt": attempt, "ok": False, "error": type(exc).__name__,
                                        "seconds": round(time.time() - started, 1)})
                 if attempt < self.attempts:
@@ -459,7 +520,7 @@ def main(argv=None):
     parser.add_argument("--firmware-version", choices=("1", "2"), default="1")
     parser.add_argument("--base-url", default=os.environ.get("AI_BASE_URL") or DEFAULT_BASE_URL)
     parser.add_argument("--models", default=os.environ.get("AI_MODELS") or ",".join(DEFAULT_MODELS))
-    parser.add_argument("--max-tokens", type=int, default=MAX_TOKENS, help="requested output limit; halved if the endpoint refuses it")
+    parser.add_argument("--max-tokens", type=int, default=MAX_TOKENS, help="output limit of the selected model")
     parser.add_argument("--chunk-chars", type=int, default=100000, help="largest diff text per request")
     parser.add_argument("--max-chunks", type=int, default=6, help="requests per prompt; the rest of a huge diff is not reviewed")
     parser.add_argument("--timeout", type=int, default=420)

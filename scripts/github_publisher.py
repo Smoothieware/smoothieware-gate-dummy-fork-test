@@ -47,7 +47,7 @@ class ApiPublisher(github_preflight.ApiReader):
     def write(self, method, route, payload, journal):
         prefix = re.escape('repos/' + self.repository)
         pattern = (prefix + r'/(?:check-runs|issues/[1-9][0-9]*/comments)' if method=='POST' else
-                   prefix + r'/issues/comments/[1-9][0-9]*' if method=='PATCH' else None)
+                   prefix + r'/(?:issues/comments|check-runs)/[1-9][0-9]*' if method=='PATCH' else None)
         if pattern is None or not re.fullmatch(pattern,route) or not isinstance(payload,dict):
             raise ValueError('publication write is outside the configured repository')
         encoded = json.dumps(payload,allow_nan=False).encode('utf-8')
@@ -85,6 +85,9 @@ def _verified_write(api, method, route, payload, journal, kind, policy, binding,
             if not isinstance(observed,dict) or type(observed.get('id')) is not int or observed['id']!=identifier:
                 raise ValueError('publication readback has wrong identifier')
             if kind=='check':
+                app = observed.get('app')
+                if not isinstance(app, dict) or app.get('id') != bot['app_id']:
+                    raise ValueError('check readback has the wrong publisher')
                 fields=('name','head_sha','status','conclusion','external_id')
                 if any(observed.get(key)!=payload[key] for key in fields):
                     raise ValueError('check readback differs from authenticated verdict')
@@ -118,7 +121,7 @@ def _verified_write(api, method, route, payload, journal, kind, policy, binding,
 EXTERNAL_ID = re.compile(r'smoothie-gate:([1-9][0-9]*):([1-9][0-9]*):([1-9][0-9]*)')
 
 
-def _refuse_newer_check(listing, binding, bot):
+def _refuse_newer_check(listing, binding, bot, *, own_check=None):
     """Refuse to publish over a newer publisher-owned check on the same head.
 
     A newer run may have published its check but lost its comment; the comment
@@ -128,7 +131,8 @@ def _refuse_newer_check(listing, binding, bot):
             or type(listing.get('total_count')) is not int or listing['total_count']!=len(listing['check_runs'])
             or len(listing['check_runs'])>=100):
         raise ValueError('check inventory is incomplete or excessive')
-    if not isinstance(bot,dict):raise ValueError('expected publication bot identity is missing')
+    if not isinstance(bot,dict) or not dispatch_identity._positive(bot.get('app_id')):
+        raise ValueError('expected publication application identity is missing')
     workflow=binding['workflow']
     for check in listing['check_runs']:
         if not isinstance(check,dict) or check.get('name')!='smoothie-gate':continue
@@ -137,15 +141,22 @@ def _refuse_newer_check(listing, binding, bot):
             continue
         found=EXTERNAL_ID.fullmatch(check.get('external_id') if isinstance(check.get('external_id'),str) else '')
         if found is None:raise ValueError('existing publisher check has no authenticated execution identity')
+        if int(found[1]) != workflow['pr']:
+            continue
+        if ((int(found[2]), int(found[3])) == (workflow['run_id'], workflow['attempt'])
+                and (own_check is None or check.get('id') != own_check)):
+            raise ValueError('existing check for this attempt requires reconciliation')
         if (int(found[2]),int(found[3]))>(workflow['run_id'],workflow['attempt']):
             raise ValueError('existing publisher check belongs to a newer execution')
 
 
-def publish(policy, run_id, api, output, bot, enrich=None):
+def publish(policy, run_id, api, output, bot, enrich=None, *, expected_pr=None):
     root=Path(output).absolute()
     if (root.exists() or root.is_symlink() or not root.parent.is_dir() or root.parent.resolve()!=root.parent):
         raise ValueError('publication requires a fresh exclusively owned directory')
     identity,pr,binding=github_preflight.authenticate_inputs(policy,run_id,api)
+    if expected_pr is not None and expected_pr != identity.pr:
+        raise ValueError('publication concurrency group does not match authenticated pull request')
     root.mkdir()
     emit('authenticate completed gate report',repository=policy['repository'],pr=identity.pr,run_id=run_id)
     selected=None
@@ -183,8 +194,8 @@ def publish(policy, run_id, api, output, bot, enrich=None):
 
     comment_route='repos/'+policy['repository']+'/issues/'+str(identity.pr)+'/comments?per_page=100&page=1'
     checks_route='repos/'+policy['repository']+'/commits/'+binding['head']+'/check-runs?per_page=100&page=1&filter=all'
-    def current_plan():
-        _refuse_newer_check(api(checks_route),binding,bot)
+    def current_plan(own_check=None):
+        _refuse_newer_check(api(checks_route),binding,bot,own_check=own_check)
         comments=api(comment_route)
         prepared=github_publication.plan(policy,binding,manifest,records,comments,bot,**extras)
         fresh()
@@ -193,29 +204,36 @@ def publish(policy, run_id, api, output, bot, enrich=None):
     prepared=current_plan()
     (root/'report').mkdir()
     (root/'report/report.html').write_text(report.render_html(prepared['comment']['body']),encoding='utf-8')
-    emit('publish firmware-head check',pr=identity.pr,head=binding['head'],status=prepared['status'])
-    check=_verified_write(api,'POST',prepared['check_route'],prepared['check'],root/'check.json','check',policy,binding,bot)
-    if check['status']!='published':return check
-    prepared=current_plan()
-    emit('publish owned pull-request report',pr=identity.pr,method=prepared['comment_method'])
-    comment=_verified_write(api,prepared['comment_method'],prepared['comment_route'],prepared['comment'],
-                            root/'comment.json','comment',policy,binding,bot)
-    if comment['status']!='published':return comment
+    # Publish a failure immediately. Withhold success until the comment has
+    # been read back and the build is still current.
+    order = ('comment', 'check') if prepared['check']['conclusion'] == 'success' else ('check', 'comment')
+    receipts = {}
+    for kind in order:
+        if receipts:
+            prepared = current_plan(receipts.get('check', {}).get('id'))
+        method = prepared['comment_method'] if kind == 'comment' else 'POST'
+        emit('publish ' + kind, pr=identity.pr, method=method, status=prepared['status'])
+        result = _verified_write(api, method, prepared[kind + '_route'], prepared[kind],
+                                 root / (kind + '.json'), kind, policy, binding, bot)
+        if result['status'] != 'published':
+            return result
+        receipts[kind] = result['receipt']
     fresh()
-    return {'status':'published','verdict':prepared['status'],'check':check['receipt'],'comment':comment['receipt']}
+    return {'status': 'published', 'verdict': prepared['status'], **receipts}
 
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--policy',required=True)
     parser.add_argument('--run-id',required=True,type=int)
+    parser.add_argument('--pr-number',required=True,type=int)
     parser.add_argument('--out',required=True)
     parser.add_argument('--sim-dir',help='pinned simulator checkout; adds model review, contributor message and pictures')
     args=parser.parse_args(argv)
     try:
         policy=read_object(args.policy,65536)
         enrich=report_enrichment.Enricher(policy['repository'],args.sim_dir) if args.sim_dir else None
-        result=publish(policy,args.run_id,ApiPublisher(policy['repository']),args.out,policy.get('publisher_bot'),enrich)
+        result=publish(policy,args.run_id,ApiPublisher(policy['repository']),args.out,policy.get('publisher_bot'),enrich,expected_pr=args.pr_number)
         print(json.dumps({'type':'result',**result,'output':args.out}))
         if result.get('status')!='published':return 2
         return {'pass':0,'warn':0,'fail':1}.get(result.get('verdict'),2)

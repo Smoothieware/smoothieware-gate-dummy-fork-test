@@ -12,6 +12,9 @@ SCRIPTS = Path(__file__).resolve().parent
 def measure(elfs, results, sim_dir, base_rev, toolchain, profile, stage):
     paths = [SCRIPTS, Path(sim_dir).absolute() / 'checkers/size_check.py',
              *(Path(path).absolute() for path in elfs.values())]
+    binary = Path(sim_dir).absolute() / 'checkers/smoothie-sim-checks'
+    if binary.exists():
+        paths.append(binary)
     root = Path(os.path.commonpath([str(path.parent) for path in paths]))
     relative = lambda path: str(Path(path).absolute().relative_to(root))
     arguments = []

@@ -2,16 +2,18 @@
 
 The top line is the worst status of all checks: pass, skipped (ignored when other checks ran), warn, error, fail.
 
-- **fail**: a build does not compile, the diff adds a blocking call listed in `prompts/rules.json`, or a simulator case emits different steps than its reference. Fix it or explain it.
+- **fail**: the candidate fails to compile against a working base, the deterministic scan proves a violation, or repeated simulation confirms an unexplained difference against a reviewed reference. Fix it or explain it.
 - **warn**: advice. Size growth above the threshold, an AI finding. A maintainer decides.
 - **skipped**: a check could not run, for example the AI model was unreachable. The reason is in the details.
-- **error**: the gate itself broke (a stage produced no valid result). Not a verdict on the PR.
+- **error**: a required check lacks evidence. Check the baseline build, reference reviews and stage diagnostics before drawing conclusions about the change.
 
-Size tables show base and PR bytes and the signed change for Release (-O2) and Debug (-O0). Debug images are linked with an enlarged flash region just to be measured; they do not fit the real chip and must never be flashed. AI findings quote the line they are about; treat them as questions, not verdicts.
+Size tables compare the base and candidate in Release (-O2) and Debug (-O0). The V1 Debug measurement uses an enlarged flash region. Negative remaining space means the image exceeds physical capacity. Never flash a measurement build.
 
 ## Memory map and legend
 
-Under each size table a row of squares shows the chip: 🟦 used before and after, 🟧 added by the pull request, 🟩 freed, ⬛ free. One square is 16 KiB of flash or 1 KiB of RAM; any change shows as at least one square. Warnings start above +64 B flash or +4 B RAM.
+Read the byte counts before the bars. Blue shows memory used by both revisions, orange shows growth and green shows space freed. The V2 usage bars include alignment gaps. The change bars compare allocated bytes. A bank can overflow even with no change in allocated bytes. The default warning thresholds are more than 64 extra flash bytes or 4 extra static RAM bytes. Size alone gives advice.
+
+For V1 the simulator calls its shared memory layout `lpc1769`. The gate builds `LPC1768/main.elf` and uses the LPC1768 limits of 512 KiB flash, 32 KiB main RAM and 32 KiB AHB RAM.
 
 ## Message to the contributor
 

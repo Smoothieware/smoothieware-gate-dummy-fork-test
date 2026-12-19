@@ -1,15 +1,25 @@
 # Adopting smoothie-gate in Smoothieware
 
-The gate has two workflow files in `.github/workflows/`: `gate-pr.yml` runs builds and tests, and `gate-comment.yml` runs from the default branch after it finishes. An earlier version was tested in a private repository with same-repository pull requests. The current changes have not been tested on GitHub or with a real fork.
+Keep the check advisory until the exact release has passed independent fork tests. Both firmware generations have run on test repositories with same-repository contributions. Those runs predate the branch and replay changes.
 
-**Do not rely on these workflows for untrusted pull requests yet.** Fork build commands can run arbitrary code in the build job and may tamper with the job's results or the gate files. The reporting workflow checks the pull request identity, current revisions and artifact file limits, but those checks do not authenticate the results. The V2 profile adapters have not been tested on GitHub.
+## Install on a test repository first
 
-Once the execution boundary is fixed and verified, adoption requires:
+1. Use [the three workflow templates](../workflow-templates/dual-firmware/) as the source. Install identical copies of gate-dispatch.yml, gate-build.yml and gate-report.yml in .github/workflows on the trusted default branch. The gate test suite compares the two directories byte for byte.
+2. Follow [trusted configuration](workflow-templates.md#trusted-configuration). Set the repository identity, workflow ID and default branch from the target repository. Configure the contribution branch separately.
 
-1. Copy both files into `.github/workflows/` on the default branch (`edge`). The `workflow_run` trigger only works from the default branch.
-2. Repository variables (Settings > Secrets and variables > Actions > Variables): `GATE_REPO` and `GATE_REF` (this repository and a pinned commit), `SIM_REPO` and `SIM_REF` (smoothie-sim and a pinned commit), and `FIRMWARE_PROFILE` (`v1-lpc1768` or experimental `v2-prime`; defaults to V1). Optional: `AI_BASE_URL`, `AI_MODELS`.
-3. Optional secret `AI_API_KEY`, if your AI endpoint needs a key. CI tries GitHub Copilot first (optional secret `COPILOT_GITHUB_TOKEN`), then the Kilo Gateway free router, which only receives public repository content. If neither answers, the AI review reports unavailable.
-4. Pin the actions and toolchain by commit SHA and hash as they are in the files; update them on purpose, not automatically.
-5. Open a test pull request from a fork before relying on it.
+| Repository | profile | allowed_base_branches |
+| --- | --- | --- |
+| Smoothieware/SmoothieV2 | v2-prime | ["unstable"] |
+| Smoothieware/Smoothieware | v1-lpc1768 | ["edge"] |
 
-Adopting it in the Smoothieware project is a maintainer decision; the gate only informs and fails on a broken build, a clear rule violation or an unexplained simulator step mismatch.
+3. Check the [GitHub event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target). Public repositories block `pull_request_target` by default. Scope an active event policy to `.github/workflows/gate-dispatch.yml` and `.github/workflows/gate-report.yml`, allowing `pull_request_target` and `workflow_dispatch`. Keep the worker outside this exception. A startup failure with no jobs can indicate a missing policy. Read the run annotations.
+4. Grant the dispatcher read access to repository contents and pull requests and permission to dispatch Actions. Keep contributor code inside the isolated worker. Only the trusted reporter publishes checks, pictures and comments. Review [model privacy](ai-privacy.md) before enabling inference.
+5. Open an authorized test contribution from a separate fork. Inspect the check on the firmware head, the linked evidence and the single report comment. Push again, change the target branch and confirm stale reports cannot approve the new comparison. Verify failure and recovery with a compiler error and unavailable model.
+
+The dispatcher observes base edits even when leaving the configured branches. Policy rejects an unlisted base before starting a worker. On a base edit, a separate reporter job cancels superseded checks for the same head after verifying the originating run. A failed withdrawal can leave a previously published success visible. Do not rely on that check for merge protection until supersession has been verified on GitHub.
+
+When changing trusted branches, use the optional top-level `withdrawal_revisions` object in `GATE_POLICY_JSON`. Map each verified former workflow commit (full hash) to its former default branch name. Only cancellation accepts these entries. Remove them once obsolete successes are reconciled.
+
+## Roll back
+
+Disable dispatch first. Reconcile outstanding runs and publication journals before retrying uncertain writes. Restore the previous tested workflow files, variables, dependency pins and runtime digest together. Verify the restored combination on a harmless change before re-enabling automatic dispatch. Maintain the release and rollback record separately for each repository.

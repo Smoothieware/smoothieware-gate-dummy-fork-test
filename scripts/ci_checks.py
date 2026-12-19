@@ -71,7 +71,7 @@ def run(prepared, batch, manifest, diff, output, runtime):
         cases = Path(prepared.cases) / 'v2' if prepared.profile.generation == 2 else Path(prepared.cases)
         arguments = ['--sandbox', '--sim', str(batch.simulators['pr']), '--base-sim', str(batch.simulators['base']),
                      '--cases', str(cases), '--out', str(sim_output), '--sim-dir', str(prepared.simulator),
-                     '--require-base-sim']
+                     '--require-base-sim', '--inventory', str(Path(prepared.cases) / 'inventory.json')]
         if prepared.profile.generation == 2:
             arguments += ['--sim-five', str(batch.simulators['pr-five']), '--base-sim-five',
                           str(batch.simulators['base-five']), '--coverage-manifest', str(cases / 'coverage.json'),

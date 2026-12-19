@@ -17,6 +17,10 @@ def shell_step(name):
 
 
 class WorkflowShellTests(unittest.TestCase):
+    def test_worker_can_read_pull_request_metadata(self):
+        worker = (ROOT / ".github/workflows/gate-build.yml").read_text()
+        self.assertIn("  pull-requests: read", worker.split("jobs:", 1)[0])
+
     def execute(self, code, ready=True):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -54,3 +58,19 @@ class WorkflowShellTests(unittest.TestCase):
 
     def test_stale_success_cannot_produce_successful_job(self):
         self.assertEqual(self.execute(0, ready=False), 2)
+
+class WorkflowInstallationTests(unittest.TestCase):
+    def test_installed_workflows_match_templates(self):
+        names = {'gate-dispatch.yml', 'gate-build.yml', 'gate-report.yml'}
+        source = ROOT / 'workflow-templates/dual-firmware'
+        installed = ROOT / '.github/workflows'
+        for directory in (source, installed):
+            self.assertEqual({p.name for p in directory.glob('gate-*.y*ml')}, names)
+        for name in sorted(names):
+            self.assertEqual((installed/name).read_bytes(), (source/name).read_bytes(), name)
+
+    def test_retarget_events_reach_policy_even_when_leaving_allowed_branch(self):
+        text = (ROOT / 'workflow-templates/dual-firmware/gate-dispatch.yml').read_text()
+        self.assertIn('ready_for_review, edited]', text)
+        self.assertIn('github.event.changes.base.ref.from', text)
+        self.assertNotIn('branches:', text)

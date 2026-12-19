@@ -48,6 +48,12 @@ def kib(value):
     return f"{value / 1024:g} KiB"
 
 
+def over_capacity(rows, architecture):
+    capacities = STM32_CAPACITY if architecture == "stm32h745" else CAPACITY
+    key = "candidate_footprint" if architecture == "stm32h745" else "candidate"
+    return [row["memory"] for row in rows if row[key] > capacities[row["memory"]]]
+
+
 def table(label, data, chart_key, architecture="lpc1769"):
     rows = data["rows"]
     changes = []
@@ -75,9 +81,10 @@ def table(label, data, chart_key, architecture="lpc1769"):
              html_table(["Memory", "Base used (bytes)", "PR used (bytes)", "Used change (bytes)",
                          "Base remaining (bytes)", "PR remaining (bytes)", "Remaining change (bytes)"], changes,
                         aligns=[None, "right", "right", "right", "right", "right", "right"]), "", f"<!--chart:{chart_key}-->"]
-    if any(row["candidate"] > capacities[row["memory"]] for row in rows):
-        lines += ["", "<sub>This build does not fit the chip (-O0 is larger than the flash); the bar is capped "
-                      "at the chip size and the measurement only compares base and PR.</sub>"]
+    exceeded = over_capacity(rows, architecture)
+    if exceeded:
+        lines += ["", f"<sub>This build exceeds capacity in {esc(', '.join(exceeded))}. "
+                      "The chart caps each bar at the region limit.</sub>"]
     # "$t" and "$d" are ARM mapping symbols (code/data markers), not program symbols.
     grown = [c for c in data["top_symbol_changes"] if c["delta"] > 0 and not c["symbol"].startswith("$")][:8]
     if grown:
@@ -138,8 +145,11 @@ def produce_report(args, runtime):
                             f"flash_base_{build_type}": data["rows"][0]["reference"],
                             f"flash_pr_{build_type}": data["rows"][0]["candidate"],
                             f"ram_base_{build_type}": ram_base, f"ram_pr_{build_type}": ram_pr})
-            statuses.append("warn" if flash > args.warn_flash or ram > args.warn_ram else "pass")
+            exceeded = over_capacity(data["rows"], args.architecture)
+            statuses.append("warn" if exceeded or flash > args.warn_flash or ram > args.warn_ram else "pass")
             summary.append(f"{build_type.capitalize()} flash {flash:+d} B, RAM {ram:+d} B")
+            if exceeded:
+                summary[-1] += " (over capacity in " + ", ".join(exceeded) + ")"
             sections.append(table(label, data, f"size-{build_type}", args.architecture))
             grown = [[c["symbol"], c["delta"]] for c in data["top_symbol_changes"]
                      if c["delta"] > 0 and not c["symbol"].startswith("$")][:6]

@@ -2,7 +2,31 @@
 
 ## [Unreleased]
 
+### Added
+- Hosted workers verify the Rust simulator checker against a required digest before use. The reporter can still publish deterministic results during a download outage.
+- Historical review accepts frozen diffs and checks their hashes against the V1 and V2 replay lists.
+
 ### Fixed
+- Bind the build and report to the original comparison even if a superseded worker returns no artifact.
+- After a default branch change, maintainers can pin former workflow revisions for cancellation only.
+- Recording a trace now requires a reason and firmware revision. It leaves reviewed files intact and writes a pending proposal outside the case tree.
+- Planner warnings remain visible when later blocks differ beyond the checker's display limit.
+- On a target branch edit the reporter checks the live pull request and withdraws obsolete successes owned by the gate.
+- A simulator crash or timeout followed by success leaves the run incomplete. Two different crash signals cannot establish a reproducible failure.
+- Size warnings name the overflowing memory bank and account for V2 alignment gaps even when section totals stay unchanged.
+- Hosted success follows verified comment publication. Retries detect an existing check for the same attempt. Each attempt uses separate chart paths.
+- Hosted model review requires public visibility and compares the authenticated commit pair. The optional rerun cannot turn advice into a blocking result.
+- Reports require a manifest and reject duplicate keys and nonfinite metrics. The artifact link appears above long details. Invalid chart metadata no longer interrupts rendering.
+- Reading a timer no longer fails V1 review. An empty timer loop blocks, while a loop whose body needs inspection gets a warning.
+- V1 release runs with pending reference reviews now report incomplete coverage even when every trace matches.
+- The wait scan ignores comments and quoted examples within a diff hunk and checks calls after declarations.
+- Release checks reject missing or unlisted simulator cases and incomplete input sets for both generations.
+- Kilo requests require a public source and an authenticated paid proxy. Missing configuration leaves the pattern scan available.
+- A broken base build leaves the comparison incomplete instead of blaming the contributor.
+- Report jobs for successive builds of one pull request now share a publication queue. The reporter verifies the pull request number against the authenticated build before writing.
+- Local Rust-backed simulator runs freeze the checker executable and include the shared library files required for source verification.
+- Full simulator runs check the base against each reference before judging candidate motion. A mismatch that vanishes on retry leaves the run incomplete.
+- Dispatch now observes SmoothieV2 pull requests targeting unstable and rechecks the target when a pull request changes base.
 - The trusted reporter now starts through an explicit dispatch from the build workflow (GitHub skips `workflow_run` for runs the Actions token created), has `pull-requests: write`, accepts GitHub's own check page as the readback link, and logs the error text of a failed publication write.
 - Report comments name each firmware build (revision and configuration) and stay within GitHub's comment size limit.
 - The reporter retries reading back a published check or comment and logs why a readback failed.
@@ -127,6 +151,7 @@
 - The V2 tool-change reference has source-backed and approximate timing review using a five-actuator simulator; the two-extruder reference remains pending.
 
 ### Fixed
+- Bind the build and report to the original comparison even if a superseded worker returns no artifact.
 
 - Existing manifest provenance rejects float/boolean substitutions for integer identifiers. Local review shares CI's bounded textual diff and retains an error report when diff preparation fails.
 
@@ -202,6 +227,7 @@
 - `scripts/mdkit.py`: shared Markdown helpers (dynamic code fences, fence-aware clipping, mention defusing, square bars).
 
 ### Fixed
+- Bind the build and report to the original comparison even if a superseded worker returns no artifact.
 - Code blocks in stage details rendered as literal backticks; fences are now kept and closed when a log is clipped.
 
 ### Added

@@ -2,13 +2,14 @@
 """Run every cases/<name>/ through a smoothie-sim binary and compare the step trace with expected.trace.
 
   sim_stage.py --sim BUILD/smoothie-sim --cases cases --out OUT            compare; writes OUT/sim.result.json
-  sim_stage.py --sim BUILD/smoothie-sim --cases cases --out OUT --record   (re)write each expected.trace from this run
+  sim_stage.py --sim BUILD/smoothie-sim --cases cases --out OUT --record   stage unreviewed traces with --reason and --revision
 
 A case folder holds config.txt, input.gcode, expected.trace and meta.json (sim_args = extra simulator options).
 The recorder and comparer live in smoothie-sim (checkers/step_trace.py, found through --sim-dir or $SMOOTHIE_SIM).
 Output: JSONL on stdout, OUT/<case>.trace (this run) and OUT/sim.result.json.
 """
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -62,28 +63,45 @@ def planner_advice(checker, simulator_result):
     raise ValueError("simulator planner checker did not return its per-block result")
 
 
-def base_advice(args, checker, base_sim, case_dir, name, runner_options):
-    """The same planner check on the base firmware, or None when it cannot be established."""
-    if not base_sim:
-        return None
-    folder = os.path.join(args.out, "base-advice-" + name)
-    os.makedirs(folder, exist_ok=True)
-    path, error = run_case(base_sim, case_dir, folder, args.timeout, attempts=1, **runner_options)
+def compare_planner(checker, candidate, base):
+    """The checker limits displayed findings. Equal summaries can hide changed blocks."""
+    advice = planner_advice(checker, candidate)
+    if not advice or base is None or advice != planner_advice(checker, base):
+        return advice, False
+    before, after = base["blocks"], candidate["blocks"]
+    if before == after:
+        return "", True
+    index = next((i for i, pair in enumerate(zip(before, after)) if pair[0] != pair[1]),
+                 min(len(before), len(after)))
+    return (f"Same warning summary, but planner data first differs at block {index}. "
+            f"Review the complete comparison. {advice}"), False
+
+
+def replay_base(args, step_trace, base_sim, case_dir, name, runner_options):
+    """Establish the baseline before attributing a difference to the candidate."""
+    path, error = run_case(base_sim, case_dir, args.out, args.timeout, attempts=1,
+                           tag=".base", **runner_options)
     if error or not path:
-        return None
-    try:
-        with open(path) as handle:
-            return planner_advice(checker, json.load(handle))
-    except (OSError, ValueError, KeyError, TypeError, IndexError, ZeroDivisionError, RecursionError, OverflowError):
-        return None
+        raise ValueError(error[1] if error else "no base output")
+    with open(path) as handle:
+        data = json.load(handle)
+    with open(os.path.join(case_dir, "expected.trace")) as handle:
+        expected = handle.read()
+    trace = step_trace.record(data)
+    with open(os.path.join(args.out, name + ".base.trace"), "w") as handle:
+        handle.write(trace)
+    if step_trace.compare(expected, trace)["status"] != "pass" or serial_observation(case_dir, data):
+        raise ValueError("base differs from the stored reference or required messages")
+    return data, trace
 
 
 def differing_blocks(step_trace, expected, actual):
     """Positions of the blocks whose exact fields differ or whose timing is outside the comparer's tolerance."""
-    out = set()
+    batch = getattr(step_trace, "differing_timing", None)
+    out = batch(expected["blocks"], actual["blocks"]) if batch else set()
     for position, (e, a) in enumerate(zip(expected["blocks"], actual["blocks"])):
         exact = any(e.get(f) != a.get(f) for f in ("steps", "counts", "dir", "dirs", "changes"))
-        timing = any(not step_trace._close(f, e[f], a[f]) for f in ("start", "ticks", "entry", "exit"))
+        timing = not batch and any(not step_trace._close(f, e[f], a[f]) for f in ("start", "ticks", "entry", "exit"))
         if exact or timing:
             out.add(position)
     return out
@@ -149,6 +167,27 @@ def simulators_for_case(case_dir, head, base, head_five, base_five):
     raise ValueError("unknown simulator variant")
 
 
+def inventory_problems(path, generation, root, names):
+    """Compare discovery with the frozen controller's case list, including supplemental cases."""
+    try:
+        with open(path) as handle:
+            required = json.load(handle)[generation]
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        return [f"cannot load {generation} inventory: {error}"]
+    if (not isinstance(required, list) or not required
+            or any(not isinstance(n, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", n) for n in required)
+            or len(required) != len(set(required))):
+        return [f"invalid or duplicate cases in {generation} inventory"]
+    errors = [f"{n}: missing required case" for n in sorted(set(required) - set(names))]
+    errors.extend(f"{n}: unlisted case" for n in sorted(set(names) - set(required)))
+    for name in sorted(set(required) & set(names)):
+        for filename in ("config.txt", "input.gcode", "expected.trace", "meta.json"):
+            source = os.path.join(root, name, filename)
+            if not os.path.isfile(source) or os.path.islink(source) or not os.path.getsize(source):
+                errors.append(f"{name}: missing or invalid {filename}")
+    return errors
+
+
 def coverage_problems(inventory, case_names, case_root=None, baseline_names=None):
     """An incomplete scenario inventory cannot be presented as complete coverage."""
     if not isinstance(inventory, dict) or not isinstance(inventory.get("required_scenarios"), list) or not isinstance(inventory.get("scenarios"), dict):
@@ -160,6 +199,8 @@ def coverage_problems(inventory, case_names, case_root=None, baseline_names=None
     if baseline_names is not None:
         for name in sorted(set(baseline_names) - set(required)):
             problems.append(f"{name}: baseline scenario is absent from the inventory")
+    for name in sorted(set(inventory["scenarios"]) - set(required)):
+        problems.append(f"{name}: unexpected scenario disposition")
     for name in required:
         item = inventory["scenarios"].get(name)
         if not isinstance(item, dict):
@@ -227,6 +268,8 @@ def run_case(sim, case_dir, out_dir, timeout, attempts=2, extra=(), tag="", *, i
             return None, ("error", f"the simulator could not start: {error}")
         if completed.returncode == 0:
             if os.path.isfile(result_path):
+                if problem:
+                    return None, ("error", "inconsistent simulator runs: " + problem[1] + "; retry succeeded")
                 return result_path, None
             return None, ("error", "the simulator returned success without producing a result")
         stdout = completed.stdout if isinstance(completed.stdout, str) else ""
@@ -234,7 +277,10 @@ def run_case(sim, case_dir, out_dir, timeout, attempts=2, extra=(), tag="", *, i
         tail = "\n".join(f"{name}: {value.strip()[-600:]}" for name, value in
                          (("stdout", stdout), ("stderr", stderr)) if value.strip())
         if completed.returncode < 0 or completed.returncode > 128:
-            problem = ("crash", f"the simulator crashed with {signal_name(completed.returncode)}" + (f"\n{tail}" if tail else ""))
+            reason = f"the simulator crashed with {signal_name(completed.returncode)}"
+            if problem and problem[1].splitlines()[0] != reason:
+                return None, ("error", "inconsistent simulator runs: " + problem[1] + "; " + reason)
+            problem = ("crash", reason + (f"\n{tail}" if tail else ""))
             continue
         return None, ("error", f"the simulator exited with code {completed.returncode}" + (f"\n{tail}" if tail else ""))
     return None, problem
@@ -281,6 +327,7 @@ def pulse_view(args, step_trace, case_dir, name, expected, head_sim, base_sim):
 def main(argv=None, *, runtime=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sim", required=True, help="smoothie-sim binary built from the firmware under test")
+    parser.add_argument("--inventory", help="trusted list of mandatory case names")
     parser.add_argument("--cases", required=True)
     parser.add_argument("--out", required=True, help="existing folder for this run's traces and the result")
     parser.add_argument("--sim-dir", default=DEFAULT_SIM_DIR, help="smoothie-sim checkout (for checkers/step_trace.py)")
@@ -288,7 +335,9 @@ def main(argv=None, *, runtime=None):
     parser.add_argument("--sim-five", help="head simulator built with five actuators")
     parser.add_argument("--base-sim-five", help="base simulator built with five actuators")
     parser.add_argument("--require-base-sim", action="store_true", help="treat missing base simulators as incomplete")
-    parser.add_argument("--record", action="store_true", help="write expected.trace instead of comparing")
+    parser.add_argument("--record", action="store_true", help="stage proposed traces outside the case tree")
+    parser.add_argument("--reason", help="why a proposed reference is needed")
+    parser.add_argument("--revision", help="full firmware commit for the proposed trace")
     parser.add_argument("--only", action="append", default=[], help="run only this case (repeatable)")
     parser.add_argument("--coverage-manifest", help="required scenario dispositions for this firmware")
     parser.add_argument("--coverage-baseline", help="baseline case directory whose scenarios must be inventoried")
@@ -296,6 +345,15 @@ def main(argv=None, *, runtime=None):
     parser.add_argument("--sandbox", action="store_true", help="isolate each simulator attempt; caller must provide cgroup limits")
     parser.add_argument("--runtime-image", help="isolate each attempt with an already provisioned digest-pinned Docker image")
     args = parser.parse_args(argv)
+    if args.record:
+        if args.inventory or args.coverage_manifest or args.require_base_sim:
+            parser.error("recording cannot satisfy gate checks")
+        if not (args.reason or "").strip() or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", args.revision or ""):
+            parser.error("recording requires --reason and a full --revision")
+        out = os.path.realpath(args.out)
+        cases = os.path.realpath(args.cases)
+        if os.path.commonpath([cases, out]) == cases or not os.path.isdir(out) or os.listdir(out):
+            parser.error("recording requires an empty output directory outside the case tree")
     args.runtime = runtime
     if args.runtime_image and runtime is not None:
         parser.error('provide a runtime object or an image, not both')
@@ -330,6 +388,17 @@ def main(argv=None, *, runtime=None):
     names = sorted(n for n in os.listdir(args.cases) if os.path.isfile(os.path.join(args.cases, n, "config.txt")))
     names = [n for n in names if not args.only or n in args.only]
     coverage_errors = []
+    if args.only and set(args.only) != set(names):
+        coverage_errors.append("one or more requested cases were not found")
+    if args.inventory:
+        generation = "v2" if args.coverage_manifest else "v1"
+        coverage_errors.extend(inventory_problems(args.inventory, generation, args.cases, names))
+    if args.require_base_sim:
+        directories = {entry.name for entry in os.scandir(args.cases) if entry.is_dir()}
+        if not args.coverage_manifest:
+            directories.discard("v2")
+        for missing in sorted(directories - set(names)):
+            coverage_errors.append(f"{missing}: case directory was skipped or lacks config.txt")
     planner_checker = None
     if args.coverage_manifest:
         try:
@@ -347,6 +416,8 @@ def main(argv=None, *, runtime=None):
                 coverage_errors.extend(coverage_problems(json.load(handle), names, args.cases, baseline))
         except (OSError, ValueError) as error:
             coverage_errors.append(f"coverage inventory could not be read: {error}")
+    require_review = bool(args.inventory or args.coverage_manifest)
+    if require_review:
         for name in names:
             if not reference_reviewed(os.path.join(args.cases, name)):
                 coverage_errors.append(f"{name}: reference review is incomplete")
@@ -366,11 +437,19 @@ def main(argv=None, *, runtime=None):
             errored.append(name)
             lines.append(f"- 🛑 `{name}`: the matching base simulator was not built")
             continue
+        base_data = base_trace = None
+        if args.require_base_sim and not args.record:
+            try:
+                base_data, base_trace = replay_base(args, step_trace, base_sim, case_dir, name, runner_options)
+            except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError, OverflowError) as error:
+                errored.append(name)
+                lines.append(f"- 🛑 `{name}`: base replay incomplete ({esc(str(error)[-4096:])})")
+                continue
         result_path, error = run_case(head_sim, case_dir, args.out, args.timeout, **runner_options)
         if error:
             kind, text = error
             first, _, rest = text.partition("\n")
-            if kind == "crash" and not (args.coverage_manifest and not reference_reviewed(case_dir)):
+            if kind == "crash" and not (require_review and not reference_reviewed(case_dir)):
                 crashed.append(name)
                 crash_notes.append(f"💥 <code>{esc(name)}</code>: {esc(first)}" + ("\n\n" + code_block(rest) if rest else ""))
             else:
@@ -389,8 +468,8 @@ def main(argv=None, *, runtime=None):
             continue
         if planner_checker:
             try:
-                advice = planner_advice(planner_checker, simulator_result)
-                if advice and advice == base_advice(args, planner_checker, base_sim, case_dir, name, runner_options):
+                advice, unchanged = compare_planner(planner_checker, simulator_result, base_data)
+                if unchanged:
                     unchanged_notes.append(name)
                 elif advice:
                     planner_notes.append(f"<code>{esc(name)}</code>: {esc(advice)}")
@@ -404,8 +483,6 @@ def main(argv=None, *, runtime=None):
                 errored.append(name)
                 lines.append(f"- 🛑 `{name}`: " + "; ".join(serial_mismatches))
                 continue
-            with open(expected_path, "w") as handle:
-                handle.write(trace)
             passed.append(name)
             continue
         if not os.path.isfile(expected_path):
@@ -415,13 +492,19 @@ def main(argv=None, *, runtime=None):
         with open(expected_path) as handle:
             expected = handle.read()
         outcome = step_trace.compare(expected, trace)
+        if base_trace is not None and outcome["status"] == "pass":
+            direct = step_trace.compare(base_trace, trace)
+            if direct["status"] != "pass":
+                errored.append(name)
+                lines.append(f"- 🛑 `{name}`: base and candidate disagree despite both matching the reference")
+                continue
         outcome["exact"].extend(serial_mismatches)
         if serial_mismatches:
             outcome["status"] = "fail"
         if outcome["status"] == "pass":
             passed.append(name)
             continue
-        if args.coverage_manifest and not reference_reviewed(case_dir):
+        if require_review and not reference_reviewed(case_dir):
             errored.append(name)
             lines.append(f"- 🛑 `{name}`: the reference is not reviewed, so a mismatch cannot fail the pull request")
             continue
@@ -447,7 +530,6 @@ def main(argv=None, *, runtime=None):
             if trace_again != trace or serial_again != serial_mismatches:
                 if step_trace.compare(expected, trace_again)["status"] == "pass" and not serial_again:
                     flaky.append(name)
-                    passed.append(name)
                 else:
                     errored.append(name)
                     lines.append(f"- 🛑 `{name}`: two runs of the same input gave different steps or messages (non-deterministic), "
@@ -493,28 +575,37 @@ def main(argv=None, *, runtime=None):
                      + "\n".join(l for l in lines if l.startswith("- 🛑")))
     details = "\n\n".join(parts)
     if coverage_errors:
-        parts.append("V2 scenario coverage is incomplete:\n\n" + "\n".join("- " + esc(p) for p in coverage_errors))
+        parts.append("Simulator scenario coverage is incomplete:\n\n" + "\n".join("- " + esc(p) for p in coverage_errors))
         details = "\n\n".join(parts)
     if flaky:
         parts.append("🎲 Cases that differed once and matched on the second run (a flaky run, not blamed on the pull "
                      "request): " + ", ".join(f"<code>{esc(n)}</code>" for n in flaky))
         details = "\n\n".join(parts)
     if planner_notes:
-        parts.append("Simulator planner invariants flagged results that the base firmware does not give, or could not be "
+        parts.append("The planner flagged a case whose blocks or warnings differ from the base, or could not be "
                      "compared with it. This is advice, not necessarily a pull-request regression:\n\n- " + "\n- ".join(planner_notes))
         details = "\n\n".join(parts)
     if unchanged_notes:
         parts.append(f"Planner notes that are identical on the base firmware are hidden ({len(unchanged_notes)} "
                      "cases); they are not caused by this pull request.")
         details = "\n\n".join(parts)
+    if args.record:
+        if not total or len(passed) != total or coverage_errors:
+            print(json.dumps({"type": "error", "message": "incomplete reference proposal",
+                              "details": details, "output": args.out}))
+            return 1
+        traces = {}
+        for name in passed:
+            with open(os.path.join(args.out, name + ".trace"), "rb") as handle:
+                traces[name] = hashlib.sha256(handle.read()).hexdigest()
+        proposal = os.path.join(args.out, "reference-proposal.json")
+        with open(proposal, "x") as handle:
+            json.dump({"reference_status": "pending", "approved_by": None, "reason": args.reason,
+                       "firmware_revision": args.revision, "trace_sha256": traces}, handle, indent=2)
+        print(json.dumps({"type": "artifact", "output": proposal, "review_required": True}))
+        return 0
     if not total:
         result = make_result("sim", "error", title, "no simulator cases were found", metrics=metrics)
-    elif args.record and (errored or crashed or failed):
-        result = make_result("sim", "error", title, f"could not record all {total} reference traces", metrics=metrics,
-                             details=details)
-    elif args.record:
-        result = make_result("sim", "pass", title, f"recorded {len(passed)} of {total} reference traces", metrics=metrics,
-                             details=details)
     elif crashed:
         result = make_result("sim", "fail", title, f"{len(crashed)} of {total} cases crash the simulator"
                              + (f", {len(failed)} have different steps or messages" if failed else ""), details=details, metrics=metrics)
@@ -525,10 +616,10 @@ def main(argv=None, *, runtime=None):
         result = make_result("sim", "error", title, f"{len(errored)} of {total} cases could not run",
                              details=details, metrics=metrics)
     elif coverage_errors:
-        result = make_result("sim", "error", title, f"{len(coverage_errors)} V2 coverage or reference checks are incomplete",
+        result = make_result("sim", "error", title, f"{len(coverage_errors)} coverage or reference checks are incomplete",
                              details=details, metrics=metrics)
     elif flaky:
-        result = make_result("sim", "warn", title, f"all {total} cases pass, {len(flaky)} only on the second run",
+        result = make_result("sim", "error", title, f"{len(flaky)} of {total} cases matched only on the second run",
                              details=details, metrics=metrics)
     elif planner_notes:
         result = make_result("sim", "warn", title, f"all {total} cases emit the reference steps; planner advice is available",

@@ -6,6 +6,8 @@ resources. This contract does not make an unisolated worker trustworthy.
 """
 from dataclasses import dataclass
 import re
+import hashlib
+import json
 
 from profiles import PROFILES
 
@@ -39,6 +41,10 @@ def _validate_policy(policy):
     if (not isinstance(branches, list) or not branches or
             any(not _match(r'[A-Za-z0-9._/-]{1,200}', branch) for branch in branches)):
         raise ValueError('invalid allowed base branches')
+    for profile in PROFILES.values():
+        if policy['repository'].casefold() == profile.repository.casefold():
+            if policy['profile'] != profile.name or not set(branches) <= {profile.contribution_branch, 'master'}:
+                raise ValueError('unsupported firmware repository, profile or base branch')
     pins = policy.get('pins')
     if (not isinstance(pins, dict) or not _match(REVISION, pins.get('gate_ref')) or
             not _match(REVISION, pins.get('sim_ref')) or
@@ -80,9 +86,35 @@ def validate_target(repository, workflow, policy):
         raise ValueError('workflow identity does not match trusted policy')
 
 
+def comparison_digest(pr):
+    """Bind the workflow run to its original comparison even if no artifact survives."""
+    base, head = pr['base'], pr['head']
+    fields = [pr['number'], base['repo']['id'], base['ref'], base['sha'], head['repo']['id'], head['sha']]
+    return hashlib.sha256(json.dumps(fields, separators=(',', ':')).encode()).hexdigest()
+
+
 def authenticate_run(run, repository, workflow, policy, *, require_completed=True):
     """Authenticate metadata without reading any PR artifact or trusting its number."""
     validate_target(repository, workflow, policy)
+    return _run_on_branch(run, policy, policy['default_branch'], require_completed)
+
+
+def authenticate_withdrawal(run, repository, workflow, policy):
+    """Cancellation alone can refer to an explicitly retired branch and workflow commit."""
+    validate_target(repository, workflow, policy)
+    branch = policy['default_branch']
+    if isinstance(run, dict) and run.get('head_branch') != branch:
+        retired = policy.get('withdrawal_revisions', {})
+        revision = run.get('head_sha')
+        if (not isinstance(retired, dict) or not _match(REVISION, revision)
+                or not _match(r'[A-Za-z0-9._/-]{1,200}', retired.get(revision))
+                or retired[revision] != run.get('head_branch')):
+            raise ValueError('unrecognized retired workflow revision')
+        branch = retired[revision]
+    return _run_on_branch(run, policy, branch, True)
+
+
+def _run_on_branch(run, policy, branch, require_completed):
     if (not isinstance(run, dict) or not _same_repository(run.get('repository'), policy) or
             not _same_repository(run.get('head_repository'), policy)):
         raise ValueError('workflow repository does not match trusted policy')
@@ -90,7 +122,6 @@ def authenticate_run(run, repository, workflow, policy, *, require_completed=Tru
             run['workflow_id'] != policy['workflow_id']):
         raise ValueError('workflow identity does not match trusted policy')
     path = policy['workflow_path']
-    branch = policy['default_branch']
     if (run.get('event') != 'workflow_dispatch' or run.get('head_branch') != branch or
             run.get('path') not in (path, path + '@' + branch, path + '@refs/heads/' + branch) or
             not _match(REVISION, run.get('head_sha')) or
@@ -103,9 +134,9 @@ def authenticate_run(run, repository, workflow, policy, *, require_completed=Tru
                                'action_required', 'skipped', 'stale', 'startup_failure')):
         raise ValueError('workflow run is not terminal')
     title = run.get('display_title')
-    if not _match(r'Smoothie gate PR [1-9][0-9]{0,9}', title):
+    if not _match(r'Smoothie gate PR [1-9][0-9]{0,9}(?: [0-9a-f]{64})?', title):
         raise ValueError('run name has no unique trusted PR number')
-    number = int(title.rsplit(' ', 1)[1])
+    number = int(title.split()[3])
     return RunIdentity(policy['repository'], policy['repository_id'], number, run['id'],
                        run['run_attempt'], policy['workflow_id'], path, branch, run['head_sha'])
 
@@ -132,6 +163,13 @@ def freeze_pr(identity, pr, policy):
 
 def validate_pr(pr, number, policy):
     """Validate an API PR against trusted repository and branch policy."""
+    validate_open_pr(pr, number, policy)
+    if pr['base']['ref'] not in policy['allowed_base_branches']:
+        raise ValueError('pull request repositories, branch or revisions are invalid')
+
+
+def validate_open_pr(pr, number, policy):
+    """Validate metadata for revocation even when the new target is out of policy."""
     _validate_policy(policy)
     if (not _positive(number) or number > 9999999999 or
             not isinstance(pr, dict) or type(pr.get('number')) is not int or pr['number'] != number or
@@ -140,7 +178,7 @@ def validate_pr(pr, number, policy):
     base, head = pr.get('base'), pr.get('head')
     if (not isinstance(base, dict) or not isinstance(head, dict) or
             not _same_repository(base.get('repo'), policy) or
-            base.get('ref') not in policy['allowed_base_branches'] or
+            not isinstance(base.get('ref'), str) or not base['ref'] or
             not _match(REVISION, base.get('sha')) or not _match(REVISION, head.get('sha')) or
             not isinstance(head.get('repo'), dict) or not _positive(head['repo'].get('id')) or
             not _match(REPOSITORY, head['repo'].get('full_name'))):
