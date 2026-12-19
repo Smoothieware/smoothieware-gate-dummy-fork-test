@@ -49,6 +49,26 @@ class PreflightTests(unittest.TestCase):
 
 
 class ApiReaderTests(unittest.TestCase):
+    def test_read_resolves_current_target_after_base_advanced(self):
+        import github_preflight
+        from unittest.mock import patch
+        read = github_preflight.ApiReader('owner/firmware')
+        pr = fixture()[4]
+        ref = {'ref': 'refs/heads/edge', 'object': {'type': 'commit', 'sha': '5'*40}}
+        with patch.object(read, '_object', side_effect=[pr, ref]) as get:
+            resolved = read('repos/owner/firmware/pulls/23')
+            self.assertEqual(resolved['base']['sha'], '5'*40)
+            self.assertEqual(resolved['head']['sha'], '3'*40)
+            self.assertEqual(get.call_args.args[0], 'repos/owner/firmware/git/ref/heads/edge')
+        for other in (dict(ref, ref='refs/heads/master'), dict(ref, object={'type':'tag'}), {}):
+            with patch.object(read, '_object', side_effect=[pr, other]), self.assertRaises(ValueError):
+                read('repos/owner/firmware/pulls/23')
+        for name in ('../master', 'edge?token=x', 'edge//x'):
+            pr['base']['ref'] = name
+            with patch.object(read, '_object', return_value=pr) as get, self.assertRaises(ValueError):
+                read('repos/owner/firmware/pulls/23')
+            self.assertEqual(get.call_count, 1)
+
     def test_reader_uses_fixed_host_get_version_and_bounded_capture(self):
         import github_preflight
         from sandbox_process import ProcessOutput

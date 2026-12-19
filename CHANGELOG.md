@@ -7,6 +7,7 @@
 - Historical review accepts frozen diffs and checks their hashes against the V1 and V2 replay lists.
 
 ### Fixed
+- Resolve the current target branch commit even when GitHub returns an older base on the pull request.
 - Bind the build and report to the original comparison even if a superseded worker returns no artifact.
 - After a default branch change, maintainers can pin former workflow revisions for cancellation only.
 - Recording a trace now requires a reason and firmware revision. It leaves reviewed files intact and writes a pending proposal outside the case tree.

@@ -102,6 +102,31 @@ class ApiReader:
     def __call__(self, route):
         if not isinstance(route, str) or not self.route.fullmatch(route):
             raise ValueError('GitHub metadata route is outside the configured repository')
+        data = self._object(route)
+        if route.startswith('repos/' + self.repository + '/pulls/'):
+            self._resolve_base(data)
+        return data
+
+    def _resolve_base(self, pr):
+        # Older open requests may keep a historical base.sha across branch updates.
+        base = pr.get('base')
+        if not isinstance(base, dict) or not isinstance(base.get('repo'), dict):
+            raise ValueError('missing comparison repository')
+        branch = base.get('ref')
+        if (base['repo'].get('full_name') != self.repository
+                or not dispatch_identity._match(r'[A-Za-z0-9._/-]{1,200}', branch)
+                or any(part in ('', '.', '..') for part in branch.split('/'))
+                or not dispatch_identity._match(dispatch_identity.REVISION, base.get('sha'))):
+            raise ValueError('invalid comparison branch')
+        ref = self._object(f'repos/{self.repository}/git/ref/heads/{branch}')
+        commit = ref.get('object')
+        if (ref.get('ref') != 'refs/heads/' + branch or not isinstance(commit, dict)
+                or commit.get('type') != 'commit'
+                or not dispatch_identity._match(dispatch_identity.REVISION, commit.get('sha'))):
+            raise ValueError('branch lookup did not return the exact target commit')
+        base['sha'] = commit['sha']
+
+    def _object(self, route):
         payload = self._request(route, 2 * 1024**2, 30)
         try:
             data = json.loads(payload.decode('utf-8'), object_pairs_hook=_unique_object)
